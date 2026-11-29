@@ -1,0 +1,120 @@
+.page {
+  display: grid;
+  gap: var(--space-5);
+  width: 100%;
+  min-width: 0;
+}
+.topline,
+.filterActions,
+.playbackActions,
+.detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.topline {
+  justify-content: space-between;
+}
+.topline > label {
+  margin-inline-start: auto;
+}
+.heading {
+  display: grid;
+  gap: var(--space-2);
+}
+.heading h1 {
+  font-size: 2rem;
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.page p,
+.detail {
+  color: var(--color-secondary);
+}
+.page a {
+  color: var(--color-accent);
+}
+.actions,
+.controlBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.controlBar {
+  justify-content: space-between;
+  align-items: end;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+.filterActions,
+.playbackActions {
+  align-items: center;
+}
+.filterActions label {
+  font-weight: 650;
+}
+.filterActions select {
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  padding: var(--space-3);
+  min-height: var(--control-size);
+  width: auto;
+  max-width: 100%;
+}
+.list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.detail {
+  font-size: var(--text-small);
+}
+.topDetail {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.list[data-view='tiles'] .topDetail {
+  min-block-size: calc(4.05em + var(--space-5));
+}
+.contextChip {
+  display: inline-flex;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.count {
+  color: var(--color-secondary);
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+.page summary {
+  cursor: pointer;
+  padding-block: var(--space-3);
+}
+@media (max-width: 48rem) {
+  .controlBar {
+    align-items: stretch;
+  }
+  .filterActions,
+  .playbackActions {
+    width: 100%;
+  }
+}
+@media (max-width: 30rem) {
+  .page {
+    gap: var(--space-4);
+  }
+}

@@ -1,0 +1,60 @@
+@import './tokens.css';
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--color-background);
+  color: var(--color-text);
+  font-family: var(--font-family);
+  font-size: var(--text-body);
+  line-height: 1.6;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+/* The extra specificity keeps page-local background/padding shorthands from hiding the chevron. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-inline-end: 2.5rem;
+  background-image: var(--select-chevron);
+  background-position: right var(--space-3) center;
+  background-size: 1rem 1rem;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select:not([multiple]):not([size]) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 3px;
+}
+/* Keep route announcements focused without painting a keyboard ring after touch/mouse input. */
+html[data-page-heading-input='pointer'] [data-page-heading]:focus {
+  outline: none;
+}
+::selection {
+  background: var(--color-selection);
+  color: var(--color-text);
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+a {
+  color: var(--color-accent);
+  text-underline-offset: 0.2em;
+}
+svg {
+  flex-shrink: 0;
+}

@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "maxTokenAgeMs": 2592000000,
+  "curation": {
+    "policyVersion": "required-v1",
+    "limits": {
+      "claimLeaseMs": 60000,
+      "maxTargets": 10,
+      "snapshotMaxAgeMs": 60000,
+      "snapshotMaxItems": 1000,
+      "snapshotMaxCount": 100
+    },
+    "inventory": {
+      "batchSize": 2,
+      "itemTimeoutMs": 20000,
+      "batchTimeMs": 30000,
+      "batchCooldownMs": 60000,
+      "retryIntervalMs": 600000,
+      "maxRetryAttempts": 2,
+      "sweepIntervalMs": 2592000000,
+      "maxQueueItems": 10000
+    }
+  },
+  "organization": {
+    "policyVersion": "id3-managed-v1",
+    "selection": {
+      "snapshotMaxAgeMs": 60000,
+      "snapshotMaxItems": 100000,
+      "snapshotMaxCount": 10
+    },
+    "accounts": [
+      {
+        "username": "example-user",
+        "accountDirectory": "example-account"
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "name": "musiclatte-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "24.20.0",
+    "npm": "11.19.0"
+  },
+  "packageManager": "npm@11.19.0",
+  "workspaces": [
+    "apps/web",
+    "apps/api",
+    "packages/contracts",
+    "packages/test-support"
+  ],
+  "scripts": {
+    "typecheck": "npm run build -w @musiclatte/contracts && npm run build -w @musiclatte/test-support && tsc --noEmit -p tsconfig.json && npm run typecheck --workspaces",
+    "build": "npm run build -w @musiclatte/contracts && npm run build -w @musiclatte/test-support && npm run build -w @musiclatte/api && npm run build -w @musiclatte/web",
+    "test:unit": "vitest run --config vitest.config.ts",
+    "test:contract": "vitest run --config vitest.contract.config.ts",
+    "dev:web": "npm run dev -w @musiclatte/web --",
+    "dev:api": "npm run dev -w @musiclatte/api --",
+    "id3:organize": "tsx tools/id3-organize-client.ts",
+    "verify:id3-organization-runtime": "tsx tools/verification/id3-organization-runtime-probe.ts",
+    "verify:background-load-status": "tsx tools/verification/background-load-status.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.7",
+    "@types/node": "24.13.3",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "jsdom": "30.0.1",
+    "prettier": "3.9.6",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2",
+    "vite": "8.2.2",
+    "vitest": "5.0.0"
+  }
+}

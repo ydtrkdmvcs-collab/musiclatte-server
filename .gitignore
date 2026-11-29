@@ -1,0 +1,66 @@
+# Local agent instructions and state (at every depth)
+AGENTS.md
+AGENTS.override.md
+.serena/
+.codex/
+.agents/
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+.vite/
+.cache/
+artifact/
+*.tsbuildinfo
+*.log
+.DS_Store
+# Credentials, runtime data and media
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+data/
+media/
+# Media transport source and fixture provenance are code/docs, not runtime payloads.
+!apps/api/src/media/
+!apps/api/src/media/**
+!apps/api/src/routes/media/
+!apps/api/src/routes/media/**
+!packages/test-support/media/
+!packages/test-support/media/README.md
+backups/
+*.pem
+*.key
+*.p12
+*.sqlite*
+*.db
+*.db-*
+*.mp3
+*.m4a
+*.flac
+*.wav
+*.ogg
+*.opus
+*.mp4
+# Optional imports private files and runtime stores
+import-policy.json
+import-worker.json
+worker-staging/
+engine-data/
+metadata-policy.json
+automation-config.json
+metadata-worker.json
+metadata-probe.json
+metadata-runtime-probe.json
+metadata-snapshots/
+metadata-data/
+metadata-uploads/
+.venv/
+__pycache__/
+*.pyc
+
+# Opt-in automation private policy, probe credentials and shared lock state.
+automation-policy.json
+automation-probe.json
+media-fence/
