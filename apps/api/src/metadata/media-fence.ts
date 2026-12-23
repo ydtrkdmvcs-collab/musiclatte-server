@@ -11,6 +11,7 @@ export interface MediaFenceOptions {
   helperPath: string;
   timeoutMs: number;
 }
+type FencePurpose = 'verify' | 'publish' | 'recover';
 export interface HeldMediaFence {
   fileIdentity: string;
   nonce: string;
@@ -43,10 +44,7 @@ export function createMediaFence(options: MediaFenceOptions) {
     options.timeoutMs > 60000
   )
     throw new Error('invalid_fence');
-  async function acquire(
-    fileIdentity: string,
-    purpose: 'verify' | 'publish' | 'recover',
-  ): Promise<HeldMediaFence> {
+  async function acquire(fileIdentity: string, purpose: FencePurpose): Promise<HeldMediaFence> {
     if (!/^[a-f0-9]{64}$/.test(fileIdentity)) throw new Error('invalid_fence');
     const nonce = randomUUID();
     const child = spawn(options.python, ['-I', '-B', options.helperPath], {
@@ -169,49 +167,57 @@ export function createMediaFence(options: MediaFenceOptions) {
       },
     };
   }
-  return {
+  /**
+   * Holds every fence `work` asks for until it settles. What `work` returned is already recorded,
+   * so a fence lost while letting go cannot turn that success into a failure.
+   */
+  async function withHeldFences<T>(
+    purpose: FencePurpose,
+    work: (hold: (identity: string) => Promise<HeldMediaFence>) => Promise<T>,
+  ): Promise<T> {
+    const held: HeldMediaFence[] = [];
+    try {
+      const result = await work(async (identity) => {
+        const lock = await fence.acquire(identity, purpose);
+        held.push(lock);
+        return lock;
+      });
+      await Promise.allSettled(held.map((lock) => lock.release()));
+      return result;
+    } finally {
+      for (const lock of held) lock.kill();
+      await Promise.all(held.map((lock) => lock.closed));
+    }
+  }
+  const fence = {
     acquire,
     rootIdentity,
-    async withMediaFence<T>(
+    withHeldFences,
+    withMediaFence: <T>(
       identity: string,
-      purpose: 'verify' | 'publish' | 'recover',
+      purpose: FencePurpose,
       work: (held: HeldMediaFence) => Promise<T>,
-    ): Promise<T> {
-      const held = await acquire(identity, purpose);
-      try {
-        const result = await work(held);
-        await held.validate();
-        await held.release();
-        return result;
-      } finally {
-        held.kill();
-        await held.closed;
-      }
-    },
+    ): Promise<T> => withHeldFences(purpose, async (hold) => work(await hold(identity))),
   };
+  return fence;
 }
-/** Acquire a set in canonical identity order so opposite caller order cannot deadlock. */
-export async function withMediaFences<T>(
+/**
+ * Acquire a set in canonical identity order so opposite caller order cannot deadlock. The caller
+ * records the result afterwards, so losing a fence before the end fails the whole operation.
+ */
+export function withMediaFences<T>(
   fence: ReturnType<typeof createMediaFence>,
   identities: readonly string[],
-  purpose: 'verify' | 'publish' | 'recover',
+  purpose: FencePurpose,
   work: (held: readonly HeldMediaFence[]) => Promise<T>,
 ): Promise<T> {
-  const held: HeldMediaFence[] = [];
-  try {
-    for (const identity of [...new Set(identities)].sort())
-      held.push(await fence.acquire(identity, purpose));
+  return fence.withHeldFences(purpose, async (hold) => {
+    const held: HeldMediaFence[] = [];
+    for (const identity of [...new Set(identities)].sort()) held.push(await hold(identity));
     const result = await work(held);
     for (const lock of held) await lock.validate();
-    for (const lock of [...held].reverse()) await lock.release();
     return result;
-  } finally {
-    for (const lock of held) lock.kill();
-    await Promise.all(held.map((lock) => lock.closed));
-  }
-}
-export function validateHeldFence(held: HeldMediaFence) {
-  held.assertHeld();
+  });
 }
 export interface PublicationFence {
   fileIdentity: string;
@@ -281,20 +287,4 @@ export function createMediaPublicationLedger(database: ManagementDatabase, clock
     },
     assertAvailable: createLibraryFileOccupancy(db, clock).assertAvailable,
   };
-}
-export async function verifyLockedSnapshot<T>(
-  held: HeldMediaFence,
-  inspect: () => Promise<{ digest: string }>,
-  verify: () => Promise<T>,
-  commit: (result: T) => void,
-): Promise<T> {
-  await held.validate();
-  const before = await inspect();
-  const result = await verify();
-  const after = await inspect();
-  if (before.digest !== after.digest) throw new Error('revision_conflict');
-  await held.validate();
-  held.assertHeld();
-  commit(result);
-  return result;
 }

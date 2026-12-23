@@ -64,7 +64,13 @@ it('previews without durable effects and admits only valid targets with replayab
   }
 });
 
-it('rechecks a legacy all-invalid-metadata rejection with the same operation intent', async () => {
+it.each([
+  'invalid_metadata',
+  'file_busy',
+  'claim_conflict',
+  'revision_conflict',
+  'inventory_pending',
+] as const)('rechecks a stored all-%s rejection with the same operation intent', async (reason) => {
   const c = await createCurationMutationContext();
   try {
     const headers = await c.token();
@@ -101,7 +107,7 @@ it('rechecks a legacy all-invalid-metadata rejection with the same operation int
         trackId: 'track-1',
         status: 'rejected' as const,
         jobItemId: null,
-        reason: 'invalid_metadata' as const,
+        reason,
       },
     ];
     c.repository.recordOperation(
@@ -137,6 +143,10 @@ it('rechecks a legacy all-invalid-metadata rejection with the same operation int
         claimGeneration: freshClaim.generation,
       },
     };
+    expect(
+      (await c.post('metadata-jobs', { ...replay, sourceReference: 'changed' }, headers))
+        .statusCode,
+    ).toBe(409);
     const accepted = await c.post('metadata-jobs', replay, headers);
     const jobCount = c.storage.db.connection
       .prepare('SELECT count(*) AS n FROM metadata_jobs')
@@ -148,6 +158,100 @@ it('rechecks a legacy all-invalid-metadata rejection with the same operation int
         .prepare("SELECT count(*) AS n FROM curation_operations WHERE route='write'")
         .get()!.n,
     ).toBe(1);
+  } finally {
+    await c.cleanup();
+  }
+});
+
+/** A claim is the right to submit, not part of what was submitted. */
+it.each(['released', 'renewed'])(
+  'returns an accepted submission under a later claim after the first was %s',
+  async (ending) => {
+    const c = await createCurationMutationContext();
+    try {
+      const headers = await c.token();
+      const targets = [
+        { trackId: 'track-1', expectedRevision: c.repository.get(c.trackRef)!.fileRevision! },
+      ];
+      const claimBody = { purpose: 'required_review', fields: ['title'], targets };
+      const claim = (
+        await c.post('curation-claims', { operationId: randomUUID(), ...claimBody }, headers)
+      ).json();
+      const body = {
+        operationId: randomUUID(),
+        targets,
+        patch: { title: { op: 'set', value: 'Replayed title' } },
+        automation: {
+          claimId: claim.claimId,
+          claimGeneration: claim.generation,
+          purpose: 'required_review',
+          sourceNotes: null,
+        },
+        dryRun: false,
+      };
+      const first = await c.post('metadata-jobs', body, headers);
+      expect(first.statusCode).toBe(202);
+      c.storage.db.connection
+        .prepare(
+          ending === 'released'
+            ? 'UPDATE curation_claims SET released_at=1,generation=generation+1 WHERE id=?'
+            : 'UPDATE curation_claims SET generation=generation+2 WHERE id=?',
+        )
+        .run(claim.claimId);
+      const replay = {
+        ...body,
+        automation: { ...body.automation, claimId: randomUUID(), claimGeneration: 1 },
+      };
+      const again = await c.post('metadata-jobs', replay, headers);
+      expect(again.statusCode).toBe(202);
+      expect(again.json()).toEqual(first.json());
+      for (const changed of [
+        { ...replay, patch: { title: { op: 'set', value: 'Other title' } } },
+        { ...replay, targets: [{ ...targets[0]!, expectedRevision: 'other-revision' }] },
+        { ...replay, automation: { ...replay.automation, sourceNotes: 'Other notes' } },
+      ])
+        expect((await c.post('metadata-jobs', changed, headers)).statusCode).toBe(409);
+      expect(
+        c.storage.db.connection.prepare('SELECT count(*) AS n FROM metadata_jobs').get()!.n,
+      ).toBe(1);
+    } finally {
+      await c.cleanup();
+    }
+  },
+);
+
+it('records nothing for a submission under a claim the actor never held', async () => {
+  const c = await createCurationMutationContext();
+  try {
+    const headers = await c.token();
+    const response = await c.post(
+      'metadata-jobs',
+      {
+        operationId: randomUUID(),
+        targets: [
+          { trackId: 'track-1', expectedRevision: c.repository.get(c.trackRef)!.fileRevision! },
+        ],
+        patch: { title: { op: 'set', value: 'Unclaimed title' } },
+        automation: {
+          claimId: randomUUID(),
+          claimGeneration: 1,
+          purpose: 'required_review',
+          sourceNotes: null,
+        },
+        dryRun: false,
+      },
+      headers,
+    );
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({
+      job: null,
+      admissionResults: [{ status: 'rejected', reason: 'not_found' }],
+    });
+    expect(
+      c.storage.db.connection
+        .prepare("SELECT count(*) AS n FROM curation_operations WHERE route='write'")
+        .get()!.n,
+    ).toBe(0);
   } finally {
     await c.cleanup();
   }

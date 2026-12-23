@@ -1,15 +1,11 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdirSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createTestContext } from '../../../tests/support/session-storage-harness.js';
 import { createMetadataFixture } from '../../../packages/test-support/src/metadata-fixtures.js';
-import {
-  createMediaFence,
-  createMediaPublicationLedger,
-  verifyLockedSnapshot,
-} from '../src/metadata/media-fence.js';
+import { createMediaFence, createMediaPublicationLedger } from '../src/metadata/media-fence.js';
 import { createMetadataFileStore } from '../src/metadata/file-store.js';
 const cache = join(homedir(), '.cache/musiclatte-toolchain');
 const python = process.env.METADATA_TEST_PYTHON ?? join(cache, 'metadata-python/bin/python');
@@ -138,41 +134,6 @@ it('keeps a pre-write validation failure clean in the publication ledger', async
       dirty: 0,
     });
     expect(readFileSync(join(musicRoot, 'source.mp3'))).toEqual(original);
-  } finally {
-    c.cleanup();
-  }
-});
-
-it('rejects external changes during verification without recording a successful receipt', async () => {
-  const c = await createTestContext();
-  try {
-    const root = join(realpathSync(c.root), 'locks');
-    mkdirSync(root, { mode: 0o700 });
-    const file = join(realpathSync(c.root), 'synthetic');
-    writeFileSync(file, 'before');
-    const fence = createMediaFence({
-      root,
-      python,
-      helperPath: resolve('apps/api/helpers/media_fence.py'),
-      timeoutMs: 5000,
-    });
-    let committed = false;
-    await expect(
-      fence.withMediaFence('b'.repeat(64), 'verify', (held) =>
-        verifyLockedSnapshot(
-          held,
-          async () => ({ digest: hash(readFileSync(file)) }),
-          async () => {
-            writeFileSync(file, 'after');
-            return 'result';
-          },
-          () => {
-            committed = true;
-          },
-        ),
-      ),
-    ).rejects.toThrow('revision_conflict');
-    expect(committed).toBe(false);
   } finally {
     c.cleanup();
   }

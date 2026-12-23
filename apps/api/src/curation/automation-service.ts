@@ -26,7 +26,8 @@ import { createMetadataService } from '../metadata/service.js';
 import { metadataReady } from '../metadata/provider.js';
 import type { HeldMediaFence, PublicationFence } from '../metadata/media-fence.js';
 import { createCurationClaimService } from './claim-service.js';
-import { curationSnapshot, reconcileVerifiedSnapshot } from './reconciliation.js';
+import { curationSnapshot } from './reconciliation.js';
+import { createVerifiedFile, VerifiedFileChanged } from './verified-file.js';
 interface StoredJob {
   jobId: string | null;
   claimId: string;
@@ -39,6 +40,7 @@ export function createAutomationService(service: SessionService) {
   const config = service.options.automation!;
   const fence = config.curation!.fence!;
   const db = config.database.connection;
+  const decide = createVerifiedFile(service, claims);
   const metadata = createMetadataService(service);
   const jobs = createMetadataRepository(p.options);
   const authorizer = createMetadataJobAuthorizer(config);
@@ -78,46 +80,36 @@ export function createAutomationService(service: SessionService) {
       admissionResults: saved.admissionResults,
     });
   }
-  const retryableRejectedOperation = (saved: StoredJob) =>
-    saved.jobId === null &&
-    saved.admissionResults.length > 0 &&
-    saved.admissionResults.every(
-      (result) => result.status === 'rejected' && result.reason === 'invalid_metadata',
-    );
+  const retryableRejectedOperation = (saved: StoredJob) => saved.jobId === null;
+  const heldClaim = (actorKey: string, claimId: string) =>
+    db
+      .prepare('SELECT generation FROM curation_claims WHERE id=? AND actor_key=?')
+      .get(claimId, actorKey);
+  /**
+   * A claim is the right to submit, not what was submitted, so a replay may carry another claim.
+   * Stored rows hash the whole body: the comparison restores the claim they were submitted under.
+   * Renewal and release advance that claim's generation, so every generation it had is a candidate.
+   */
   function replayState(actorKey: string, body: AutomationJobRequest) {
     const saved = repo.operationResult(actorKey, 'write', body.operationId) as StoredJob | null;
     if (!saved) return { saved: null, retryRejected: false, expectedIntent: null };
-    if (!retryableRejectedOperation(saved)) {
-      return {
-        saved: operation(actorKey, 'write', body.operationId, body) as StoredJob,
-        retryRejected: false,
-        expectedIntent: body,
+    const generations = new Set([body.automation.claimGeneration]);
+    const latest = Number(heldClaim(actorKey, saved.claimId)?.generation ?? 0);
+    for (let generation = latest; generation > 0; generation--) generations.add(generation);
+    for (const claimGeneration of generations) {
+      const expectedIntent = {
+        ...body,
+        automation: { ...body.automation, claimId: saved.claimId, claimGeneration },
       };
+      try {
+        repo.operation(actorKey, 'write', body.operationId, expectedIntent);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'operation_conflict') continue;
+        throw error;
+      }
+      return { saved, retryRejected: retryableRejectedOperation(saved), expectedIntent };
     }
-    const previousClaim = db
-      .prepare('SELECT generation,released_at FROM curation_claims WHERE id=? AND actor_key=?')
-      .get(saved.claimId, actorKey);
-    if (!previousClaim) {
-      return {
-        saved: operation(actorKey, 'write', body.operationId, body) as StoredJob,
-        retryRejected: false,
-        expectedIntent: body,
-      };
-    }
-    const previousIntent = {
-      ...body,
-      automation: {
-        ...body.automation,
-        claimId: saved.claimId,
-        claimGeneration:
-          Number(previousClaim.generation) - (previousClaim.released_at === null ? 0 : 1),
-      },
-    };
-    return {
-      saved: operation(actorKey, 'write', body.operationId, previousIntent) as StoredJob,
-      retryRejected: true,
-      expectedIntent: previousIntent,
-    };
+    throw new ApiError(409, 'conflict');
   }
   async function submitAutomationJob(principal: MetadataPrincipal, body: AutomationJobRequest) {
     const fields = Object.keys(body.patch) as CurationField[];
@@ -131,27 +123,22 @@ export function createAutomationService(service: SessionService) {
     )
       throw new ApiError(400, 'invalid_request');
     const scope = await q.scope(principal);
-    let retryRejected = false;
     if (!body.dryRun) {
       const replay = replayState(scope.actorKey, body);
-      const saved = replay.saved;
-      if (saved) {
-        retryRejected = replay.retryRejected;
-        if (!retryRejected) return await response(principal, saved);
-      }
+      if (replay.saved && !replay.retryRejected) return await response(principal, replay.saved);
     }
-    const locks: HeldMediaFence[] = [];
-    const generations: PublicationFence[] = [];
-    const accepted: {
-      item: ValidatedMetadataItem;
-      trackRef: string;
-      libraryId: string;
-      key: string;
-      held: HeldMediaFence;
-    }[] = [];
-    const admission: AutomationAdmission[] = [];
-    const results: AutomationDryRun['results'] = [];
-    try {
+    return fence.withHeldFences('verify', async (hold) => {
+      const locks: HeldMediaFence[] = [];
+      const generations: PublicationFence[] = [];
+      const accepted: {
+        item: ValidatedMetadataItem;
+        trackRef: string;
+        libraryId: string;
+        key: string;
+        held: HeldMediaFence;
+      }[] = [];
+      const admission: AutomationAdmission[] = [];
+      const results: AutomationDryRun['results'] = [];
       for (const target of body.targets) {
         try {
           const trackRef = q.trackRef(scope, target.trackId);
@@ -165,7 +152,7 @@ export function createAutomationService(service: SessionService) {
           );
           if (baseline.expected_revision !== target.expectedRevision)
             throw new Error('revision_conflict');
-          const held = await fence.acquire(String(baseline.file_identity), 'verify');
+          const held = await hold(String(baseline.file_identity));
           locks.push(held);
           if (!body.dryRun) generations.push(publications.begin(held.fileIdentity, held.nonce));
           publications.assertAvailable(held.fileIdentity, scope.actorKey, {
@@ -241,7 +228,7 @@ export function createAutomationService(service: SessionService) {
       const saved = repo.atomic(() => {
         checkMetadataPrincipal(service, principal);
         const replay = replayState(scope.actorKey, body);
-        if (replay.saved && (!retryRejected || !replay.retryRejected)) return replay.saved;
+        if (replay.saved && !replay.retryRejected) return replay.saved;
         locks.forEach((held) => held.assertHeld());
         generations.forEach(publications.validate);
         const identityKey = p.identity(principal);
@@ -297,6 +284,8 @@ export function createAutomationService(service: SessionService) {
           claimId: body.automation.claimId,
           admissionResults: admission,
         };
+        // Without a claim of its own this was only a lookup, so it must not decide the operation.
+        if (!jobId && !heldClaim(scope.actorKey, body.automation.claimId)) return result;
         if (replay.saved)
           repo.replaceOperationResult(
             scope.actorKey,
@@ -312,9 +301,7 @@ export function createAutomationService(service: SessionService) {
         return result;
       });
       return await response(principal, saved);
-    } finally {
-      await Promise.all(locks.map((held) => held.release()));
-    }
+    });
   }
   async function recordMetadataAttempt(
     principal: MetadataPrincipal,
@@ -338,43 +325,35 @@ export function createAutomationService(service: SessionService) {
     );
     if (baseline.expected_revision !== body.expectedRevision) throw new ApiError(409, 'conflict');
     try {
-      return await fence.withMediaFence(String(baseline.file_identity), 'verify', async (held) => {
-        const generation = publications.begin(held.fileIdentity, held.nonce);
-        publications.assertAvailable(held.fileIdentity, scope.actorKey);
-        const file = await p.resolver.resolve(principal, trackId, 'edit');
-        if (
-          file.fileIdentity !== held.fileIdentity ||
-          file.bindingRevision !== baseline.binding_revision ||
-          file.fileRevision !== body.expectedRevision
-        )
-          throw new ApiError(409, 'conflict');
-        const snapshot = await p.helper.read({ key: file.relativeFileKey });
-        if (!snapshot.editable) throw new ApiError(422, 'invalid_request');
-        if (
-          snapshot.fullDigest !== file.inspection.digest ||
-          curationSnapshot(snapshot).fields[body.field]
-        )
-          throw new ApiError(409, 'conflict');
-        await claims.current(principal, scope);
-        const after = await p.fileAccess.inspect(file.relativeFileKey);
-        if (after.digest !== snapshot.fullDigest) throw new ApiError(409, 'conflict');
-        await held.validate();
-        return repo.atomic(() => {
-          checkMetadataPrincipal(service, principal);
-          held.assertHeld();
-          publications.validate(generation);
+      return await decide({
+        principal,
+        scope,
+        trackId,
+        trackRef,
+        access: 'edit',
+        fileIdentity: String(baseline.file_identity),
+        bindingRevision: baseline.binding_revision,
+        expectedRevision: body.expectedRevision,
+        guard(verified) {
+          if (verified)
+            claims.assertClaimForMutation(
+              scope,
+              body.claimId,
+              body.claimGeneration,
+              trackRef,
+              'optional_enrichment',
+              [body.field],
+            );
+        },
+        inspect({ snapshot }) {
+          if (!snapshot.editable) throw new ApiError(422, 'invalid_request');
+          if (curationSnapshot(snapshot).fields[body.field]) throw new ApiError(409, 'conflict');
+        },
+        replay() {
           const replay = operation(scope.actorKey, route, body.operationId, body);
-          if (replay) return decodeMetadataAttemptResponse(replay);
-          claims.assertClaimForMutation(
-            scope,
-            body.claimId,
-            body.claimGeneration,
-            trackRef,
-            'optional_enrichment',
-            [body.field],
-          );
-          publications.assertAvailable(held.fileIdentity, scope.actorKey);
-          reconcileVerifiedSnapshot(repo, trackRef, snapshot, file.fileRevision, []);
+          return replay ? decodeMetadataAttemptResponse(replay) : null;
+        },
+        record() {
           const fieldState = repo.attempt(
             trackRef,
             body.field,
@@ -391,10 +370,11 @@ export function createAutomationService(service: SessionService) {
           });
           repo.recordOperation(scope.actorKey, route, body.operationId, body, result);
           return result;
-        });
+        },
       });
     } catch (error) {
       if (error instanceof ApiError) throw error;
+      if (error instanceof VerifiedFileChanged) throw new ApiError(409, 'conflict');
       const reason = failure(error);
       throw new ApiError(reason === 'file_busy' ? 409 : 422, 'invalid_request');
     }

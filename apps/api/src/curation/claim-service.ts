@@ -298,19 +298,19 @@ export function createCurationClaimService(service: SessionService) {
       const heldGenerations: PublicationFence[] = [];
       const locks: HeldMediaFence[] = [];
       try {
-        for (const item of db
-          .prepare(
-            'SELECT i.*,t.track_id,t.library_id FROM curation_claim_items i JOIN curation_tracks t ON t.id=i.track_ref WHERE i.claim_id=?',
-          )
-          .all(id)) {
-          if (
-            !scope.libraryIds.includes(String(item.library_id)) ||
-            !canEditMetadata(config.policy, principal.identity.username, String(item.library_id))
-          )
-            throw new ApiError(403, 'forbidden');
-          const held = await fence.acquire(String(item.file_identity), 'verify');
-          locks.push(held);
-          {
+        return await fence.withHeldFences('verify', async (hold) => {
+          for (const item of db
+            .prepare(
+              'SELECT i.*,t.track_id,t.library_id FROM curation_claim_items i JOIN curation_tracks t ON t.id=i.track_ref WHERE i.claim_id=? ORDER BY i.file_identity',
+            )
+            .all(id)) {
+            if (
+              !scope.libraryIds.includes(String(item.library_id)) ||
+              !canEditMetadata(config.policy, principal.identity.username, String(item.library_id))
+            )
+              throw new ApiError(403, 'forbidden');
+            const held = await hold(String(item.file_identity));
+            locks.push(held);
             const publication = publications.begin(held.fileIdentity, held.nonce);
             const file = await p.resolver.resolve(principal, String(item.track_id), 'read');
             if (
@@ -322,37 +322,35 @@ export function createCurationClaimService(service: SessionService) {
             await held.validate();
             heldGenerations.push(publication);
           }
-        }
-        await current(principal, scope);
-        return repo.atomic(() => {
-          const replay = operation(scope, 'renew:' + id, body.operationId, body);
-          if (replay) return decodeCurationClaimRenewed(replay);
-          const fresh = owner(scope, id);
-          if (!live(String(fresh.id)) || fresh.generation !== body.expectedGeneration)
-            throw new ApiError(409, 'conflict');
-          locks.forEach((held) => held.assertHeld());
-          checkMetadataPrincipal(service, principal);
-          heldGenerations.forEach(publications.validate);
-          const response = {
-            schemaVersion: 1 as const,
-            claimId: id,
-            generation: body.expectedGeneration + 1,
-            leaseUntil: config.clock() + q.limits.claimLeaseMs,
-          };
-          db.prepare('UPDATE curation_claims SET generation=?,lease_until=? WHERE id=?').run(
-            response.generation,
-            response.leaseUntil,
-            id,
-          );
-          repo.recordOperation(scope.actorKey, 'renew:' + id, body.operationId, body, response);
-          return decodeCurationClaimRenewed(response);
+          await current(principal, scope);
+          return repo.atomic(() => {
+            const replay = operation(scope, 'renew:' + id, body.operationId, body);
+            if (replay) return decodeCurationClaimRenewed(replay);
+            const fresh = owner(scope, id);
+            if (!live(String(fresh.id)) || fresh.generation !== body.expectedGeneration)
+              throw new ApiError(409, 'conflict');
+            locks.forEach((held) => held.assertHeld());
+            checkMetadataPrincipal(service, principal);
+            heldGenerations.forEach(publications.validate);
+            const response = {
+              schemaVersion: 1 as const,
+              claimId: id,
+              generation: body.expectedGeneration + 1,
+              leaseUntil: config.clock() + q.limits.claimLeaseMs,
+            };
+            db.prepare('UPDATE curation_claims SET generation=?,lease_until=? WHERE id=?').run(
+              response.generation,
+              response.leaseUntil,
+              id,
+            );
+            repo.recordOperation(scope.actorKey, 'renew:' + id, body.operationId, body, response);
+            return decodeCurationClaimRenewed(response);
+          });
         });
       } catch (error) {
         if (error instanceof Error && ['file_busy', 'fence_lost'].includes(error.message))
           throw new ApiError(409, 'conflict');
         throw error;
-      } finally {
-        await Promise.all(locks.map((held) => held.release()));
       }
     },
     async releaseClaim(principal: MetadataPrincipal, id: string) {

@@ -100,6 +100,15 @@ Configured curation reads use `/api/v1/metadata-policy`, `/api/v1/tracks` and `/
 
 Curation claims are expiring reservations, independent of file fences and worker journals. Required review remains title and artist; album, albumArtist, trackNumber, year, genre, cover and lyrics are optional enrichment. Only lyrics retains the additional `lyrics:write` requirement. New automation writes use the existing metadata-jobs endpoint with a required claim/generation/purpose envelope and explicit dryRun. Dry-run is advisory; submit revalidates under shared file fences. Durable curation operation receipts associate claims, P4 jobs and partial admission outcomes. Only succeeded associated jobs advance an unchanged claim binding/revision baseline; all other file changes require fresh review. Metadata attempts can record only verified missing optional fields and never alter file tags or mark review complete.
 
+A claim is the right to submit, not part of what was submitted. A submission is the same when its
+operation ID and everything except claim ID and generation match; any other difference is 409. The
+stored row still hashes the whole body, so the comparison restores the claim recorded with it. An
+operation with an accepted job returns that job, including its partial admission results. An
+operation whose targets were all rejected is judged again under the claim it now carries, whatever
+the earlier reason. One limit remains: a rejection stored under a generation that its claim never
+had cannot be restored for the comparison, so that operation stays 409 and needs a new ID. A submission under a claim ID the actor never held admits nothing and records
+nothing, so a client that cannot get a claim can use it to look up its accepted job.
+
 An accepted metadata job no longer depends on the user claim remaining live: its immutable grant and the existing worker/file fences own safe completion. Generic required-review clients retain the claim when they will call curation complete. The one-song ID3 organizer has no such follow-up on the same claim, so it releases the reservation immediately after admission and also cleans it up when submission fails. This preserves the ten-minute lease as a crash fallback without imposing it as the normal delay between required and optional passes.
 
 ## Explicit completion (S09)
