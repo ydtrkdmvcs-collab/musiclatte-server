@@ -5,7 +5,7 @@ import { createMusicClient } from '../../music/client';
 import { navigateMusic } from '../../music/navigation';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
 import { usePlayer } from '../../player/PlayerProvider';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import { SongList, SongViewToggle, songLayout, useSongView } from '../../music/components/SongView';
 import { Action } from '../../design/components/Action';
 import { TextField } from '../../design/components/TextField';
@@ -448,19 +448,14 @@ export function MixesPage({
               )}
               <SongList className={styles.results} aria-label={copy['mix.results']} view={songView}>
                 {songs?.map((song) => (
-                  <MusicRow
+                  <SongRow
                     key={song.id}
                     song={song}
                     layout={songLayout(songView)}
                     songs={songs}
                     locale={locale}
                     base={base}
-                    current={player.state.current?.id === song.id}
-                    playbackStatus={player.state.status}
-                    coverUrl={player.coverUrl}
-                    {...(canStream ? { onActivate: player.activate } : {})}
-                    onPause={player.pause}
-                    onResume={player.resume}
+                    canStream={canStream}
                   />
                 ))}
               </SongList>

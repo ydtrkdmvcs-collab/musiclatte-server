@@ -5,7 +5,7 @@ import { StatusSurface } from '../../design/components/StatusSurface';
 import { FavoriteAction } from '../../favorites/components/FavoriteAction';
 import { useFavorites } from '../../favorites/FavoritesProvider';
 import { formatCount, messages, type Locale } from '../../i18n';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import {
   SongList,
   SongViewHeading,
@@ -136,36 +136,16 @@ export function FavoritesPage({
           </SongViewHeading>
           <SongList className={styles.list} aria-label={copy['favorites.songs']} view={view}>
             {state.songs.map((song, position) => (
-              <MusicRow
+              <SongRow
                 key={song.id}
                 layout={songLayout(view)}
                 song={song}
                 songs={state.songs}
                 locale={locale}
                 base={base}
-                current={
-                  player.state.queue?.source === source && player.state.queue.position === position
-                }
-                playbackStatus={player.state.status}
-                coverUrl={player.coverUrl}
-                {...(canStream
-                  ? {
-                      onActivate: (activation) =>
-                        player.activate({ ...activation, source, position }),
-                    }
-                  : {})}
-                onPause={player.pause}
-                onResume={player.resume}
-                {...(selection.state.active
-                  ? {
-                      selected: selection.state.items.some(({ id }) => id === song.id),
-                      onSelect: () =>
-                        selection.dispatch({
-                          type: 'toggle',
-                          item: { id: song.id, order: position },
-                        }),
-                    }
-                  : {})}
+                source={source}
+                canStream={canStream}
+                selectionOrder={position}
                 actions={
                   <>
                     <MetadataAction song={song} />

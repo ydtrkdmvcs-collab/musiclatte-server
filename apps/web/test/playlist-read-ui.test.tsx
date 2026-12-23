@@ -179,6 +179,10 @@ function makeSUT(path = '/playlists', context = createTestContext()) {
   return { audio, context, user: userEvent.setup() };
 }
 
+/** The song lines of the page, without the player that repeats their buttons. */
+const list = () =>
+  within(screen.getAllByRole('list').find((element) => element.hasAttribute('data-view'))!);
+
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 });
@@ -280,6 +284,24 @@ describe('playlist read UI', () => {
     expect(audio.src).toContain('/songs/song-B/stream');
     await user.click(screen.getAllByRole('button', { name: 'Next track' })[0]!);
     expect(audio.src).toContain('/songs/song%2FA%20%ED%95%9C%EA%B8%80/stream');
+  });
+
+  /** The same song can stand twice in a playlist; only the pressed line is playing. */
+  it('should mark only the pressed copy of a repeated song', async () => {
+    const { audio, user } = makeSUT(`/playlists/${encodeURIComponent(playlistSummary.id)}`);
+    const copies = await screen.findAllByRole('button', { name: `Play ${songA.title}` });
+    expect(copies).toHaveLength(2);
+    await user.click(copies[1]!);
+    act(() => audio.emit('playing'));
+    expect(list().getAllByRole('button', { name: `Pause ${songA.title}` })).toHaveLength(1);
+    expect(list().getAllByRole('button', { name: `Play ${songA.title}` })).toHaveLength(1);
+  });
+
+  it('should choose a single playlist song', async () => {
+    const { user } = makeSUT(`/playlists/${encodeURIComponent(playlistSummary.id)}`);
+    await user.click(await screen.findByRole('button', { name: 'Select songs' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Second song' }));
+    expect(screen.getByRole('checkbox', { name: 'Deselect Second song' })).toBeTruthy();
   });
 
   /** Empty, missing-cover, and temporary-error states do not clear an established player queue. */

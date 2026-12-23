@@ -9,11 +9,11 @@ import {
   type CurationFilters,
 } from '../../curation/state';
 import { createMusicClient } from '../../music/client';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import { MetadataAction } from '../../metadata/components/MetadataAction';
 import { CurationInspector } from '../../metadata/components/CurationStatus';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
-import { usePlayer, usePlayFrom } from '../../player/PlayerProvider';
+import { usePlayFrom } from '../../player/PlayerProvider';
 import { Action } from '../../design/components/Action';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { messages, type Locale } from '../../i18n';
@@ -38,7 +38,6 @@ export function CurationPage({
   sections: MusicSectionAvailability;
 }) {
   const copy = messages[locale];
-  const player = usePlayer();
   const playFrom = usePlayFrom();
   const sync = useMetadataSync();
   const client = useMemo(() => createCurationClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
@@ -298,15 +297,12 @@ export function CurationPage({
               };
               return (
                 <Fragment key={track.trackId}>
-                  <MusicRow
+                  <SongRow
                     song={song}
                     locale={locale}
                     base={base}
-                    current={player.state.current?.id === song.id}
-                    playbackStatus={player.state.status}
-                    onPause={player.pause}
-                    onResume={player.resume}
-                    {...(canStream ? { onActivate: () => void play(song.id) } : {})}
+                    onPlay={() => void play(song.id)}
+                    canStream={canStream}
                     actions={<MetadataAction song={song} />}
                   />
                   <li className={styles.rowStatus}>

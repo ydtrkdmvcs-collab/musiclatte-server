@@ -126,6 +126,21 @@ function makeSUT(path = '/music/folders/fixture', initialFavorites: MusicEntry[]
   return { context, audio, user: userEvent.setup() };
 }
 
+/** Tells the player that the audio element has started. */
+function startAudio(audio: ReturnType<typeof makeSUT>['audio']) {
+  audio.paused = false;
+  act(() => {
+    for (const [type, listener] of audio.addEventListener.mock.calls as unknown as Array<
+      [string, (event: Event) => void]
+    >)
+      if (type === 'playing') listener(new Event('playing'));
+  });
+}
+
+/** The song lines of the page, without the player that repeats their buttons. */
+const list = () =>
+  within(screen.getAllByRole('list').find((element) => element.hasAttribute('data-view'))!);
+
 beforeEach(() => vi.spyOn(window, 'scrollTo').mockImplementation(() => {}));
 afterEach(() => {
   cleanup();
@@ -236,5 +251,37 @@ describe('favorites UI', () => {
       ).toBe(true),
     );
     expect(audio.play).toHaveBeenCalledOnce();
+  });
+
+  /** Removing an earlier favorite moves every later line up by one. */
+  it('should keep marking the playing song after the list of favorites changes', async () => {
+    const third = { ...songs[1]!, id: 'song-c', title: 'Third song' };
+    const { context, audio, user } = makeSUT('/music/favorites', [...songs, third]);
+    await user.click(await screen.findByRole('button', { name: 'Play Second song' }));
+    startAudio(audio);
+    expect(list().getByRole('button', { name: 'Pause Second song' })).toBeTruthy();
+    context.setFavorites([songs[1]!, third]);
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.queryByText('First song')).toBeNull());
+    expect(list().getByRole('button', { name: 'Pause Second song' })).toBeTruthy();
+    expect(list().getByRole('button', { name: 'Play Third song' })).toBeTruthy();
+  });
+
+  it('should not mark a favorite that another list is playing', async () => {
+    const { audio, user } = makeSUT('/music/folders/fixture', songs);
+    await user.click(await screen.findByRole('button', { name: 'Play First song' }));
+    startAudio(audio);
+    expect(list().getByRole('button', { name: 'Pause First song' })).toBeTruthy();
+    await user.click(screen.getByRole('link', { name: 'Favorites' }));
+    expect(await screen.findByRole('button', { name: 'Play favorites' })).toBeTruthy();
+    expect(list().getByRole('button', { name: 'Play First song' })).toBeTruthy();
+  });
+
+  it('should choose a single favorite', async () => {
+    const { user } = makeSUT('/music/favorites', songs);
+    await user.click(await screen.findByRole('button', { name: 'Select songs' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Second song' }));
+    expect(screen.getByRole('checkbox', { name: 'Deselect Second song' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Select First song' })).toBeTruthy();
   });
 });

@@ -23,7 +23,7 @@ import {
   scopeQuery,
 } from '../../music/queries';
 import { FolderRow } from '../../music/components/FolderRow';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import {
   SongList,
   SongViewHeading,
@@ -349,7 +349,7 @@ export function MusicPage({
     };
   }, [selection.dispatch, selectionKey]);
   const songRow = (song: MusicEntry, songs: readonly MusicEntry[], order = 0) => (
-    <MusicRow
+    <SongRow
       key={song.id}
       song={song}
       layout={songLayout(songView)}
@@ -357,18 +357,8 @@ export function MusicPage({
       locale={locale}
       base={base}
       scope={scope}
-      current={player.state.current?.id === song.id}
-      playbackStatus={player.state.status}
-      coverUrl={player.coverUrl}
-      {...(canStream ? { onActivate: player.activate } : {})}
-      onPause={player.pause}
-      onResume={player.resume}
-      {...(selectionKey && selection.state.active
-        ? {
-            selected: selection.state.items.some(({ id }) => id === song.id),
-            onSelect: () => selection.dispatch({ type: 'toggle', item: { id: song.id, order } }),
-          }
-        : {})}
+      canStream={canStream}
+      {...(selectionKey ? { selectionOrder: order } : {})}
       actions={
         <>
           <MetadataAction song={song} />

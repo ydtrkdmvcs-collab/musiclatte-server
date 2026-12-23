@@ -6,7 +6,7 @@ import { Action } from '../../design/components/Action';
 import { Artwork } from '../../design/components/Artwork';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { formatCount, messages, type Locale } from '../../i18n';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import {
   SongList,
   SongViewHeading,
@@ -399,39 +399,17 @@ export function PlaylistDetailPage({
                 view={songView}
               >
                 {playlist.entries.map((entry) => (
-                  <MusicRow
+                  <SongRow
                     key={`${entry.position}:${entry.song.id}`}
                     song={entry.song}
                     layout={songLayout(songView)}
                     songs={songs}
                     locale={locale}
                     base={base}
-                    current={
-                      player.state.queue?.source === source &&
-                      player.state.queue.position === entry.position
-                    }
-                    playbackStatus={player.state.status}
-                    coverUrl={player.coverUrl}
-                    {...(canStream
-                      ? {
-                          onActivate: (selection) =>
-                            player.activate({ ...selection, source, position: entry.position }),
-                        }
-                      : {})}
-                    onPause={player.pause}
-                    onResume={player.resume}
-                    {...(selection.state.active
-                      ? {
-                          selected: selection.state.items.some(
-                            ({ id: selectedId }) => selectedId === entry.song.id,
-                          ),
-                          onSelect: () =>
-                            selection.dispatch({
-                              type: 'toggle',
-                              item: { id: entry.song.id, order: entry.position },
-                            }),
-                        }
-                      : {})}
+                    position={entry.position}
+                    source={source}
+                    canStream={canStream}
+                    selectionOrder={entry.position}
                     actions={
                       <>
                         <MetadataAction song={entry.song} />

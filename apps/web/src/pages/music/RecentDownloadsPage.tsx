@@ -12,7 +12,7 @@ import { TextField } from '../../design/components/TextField';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { formatCount, messages, type Locale } from '../../i18n';
 import { FavoriteAction } from '../../favorites/components/FavoriteAction';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import {
   SongList,
   SongViewHeading,
@@ -372,42 +372,22 @@ export function RecentDownloadsPage({
               const song = item.song;
               const position = songs.indexOf(song);
               return (
-                <MusicRow
+                <SongRow
                   key={item.eventId}
                   song={song}
                   layout={songLayout(songView)}
                   songs={songs}
                   base={base}
                   locale={locale}
-                  coverUrl={player.coverUrl}
-                  current={
-                    player.state.queue?.source === source &&
-                    player.state.queue.position === position
-                  }
-                  playbackStatus={player.state.status}
-                  {...(canStream
-                    ? {
-                        onActivate: (activation) =>
-                          player.activate({ ...activation, source, position }),
-                      }
-                    : {})}
-                  onPause={player.pause}
-                  onResume={player.resume}
+                  position={position}
+                  source={source}
+                  canStream={canStream}
+                  selectionOrder={position}
                   context={
                     <time className={styles.date} dateTime={item.downloadCompletedAt}>
                       {date(item.downloadCompletedAt)}
                     </time>
                   }
-                  {...(selection.state.active
-                    ? {
-                        selected: selection.state.items.some((i) => i.id === song.id),
-                        onSelect: () =>
-                          selection.dispatch({
-                            type: 'toggle',
-                            item: { id: song.id, order: position },
-                          }),
-                      }
-                    : {})}
                   actions={
                     <>
                       <MetadataAction song={song} />

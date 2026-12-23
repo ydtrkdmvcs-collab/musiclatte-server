@@ -22,6 +22,7 @@ function createTestContext() {
     availability: 'available',
     status: 200,
     fresh: false,
+    repeated: false,
     fullNavigation: false,
     pending: null as Promise<Response> | null,
   };
@@ -106,6 +107,7 @@ function createTestContext() {
           : [
               ...(state.fresh ? [item(3)] : []),
               item(1),
+              ...(state.repeated ? [{ ...item(1), eventId: 'event-again' }] : []),
               {
                 eventId: 'registering',
                 downloadCompletedAt: '2026-09-07T10:00:00.000Z',
@@ -146,6 +148,21 @@ function makeSUT(context = createTestContext(), path = '/music/recent') {
   render(<Router fetcher={context.fetcher} audioFactory={() => audio} />);
   return { ...context, audio, user: userEvent.setup() };
 }
+/** Tells the player that the audio element has started. */
+function startAudio(audio: ReturnType<typeof makeSUT>['audio']) {
+  audio.paused = false;
+  act(() => {
+    for (const [type, listener] of audio.addEventListener.mock.calls as unknown as Array<
+      [string, (event: Event) => void]
+    >)
+      if (type === 'playing') listener(new Event('playing'));
+  });
+}
+
+/** The song lines of the page, without the player that repeats their buttons. */
+const list = () =>
+  within(screen.getAllByRole('list').find((element) => element.hasAttribute('data-view'))!);
+
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 });
@@ -332,6 +349,19 @@ describe('recent route', () => {
     await c.user.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
+  /** The same song can be downloaded twice; only the pressed line is playing. */
+  it('should mark only the pressed download of a repeated song', async () => {
+    const context = createTestContext();
+    context.state.repeated = true;
+    const { audio, user } = makeSUT(context);
+    const downloads = await screen.findAllByRole('button', { name: 'Play Song 1' });
+    expect(downloads).toHaveLength(2);
+    await user.click(downloads[1]!);
+    startAudio(audio);
+    expect(list().getAllByRole('button', { name: 'Pause Song 1' })).toHaveLength(1);
+    expect(list().getAllByRole('button', { name: 'Play Song 1' })).toHaveLength(1);
+  });
+
   /** Custom period commits reset scope, invalid input focuses the field, and no dates enter the URL. */
   it('should apply a local date range and reset selection explicitly', async () => {
     const c = makeSUT();

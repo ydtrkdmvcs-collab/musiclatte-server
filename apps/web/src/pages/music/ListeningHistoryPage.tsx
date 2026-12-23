@@ -3,7 +3,7 @@ import { Action } from '../../design/components/Action';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { FavoriteAction } from '../../favorites/components/FavoriteAction';
 import { MetadataAction } from '../../metadata/components/MetadataAction';
-import { MusicRow } from '../../music/components/MusicRow';
+import { SongRow } from '../../music/components/SongRow';
 import {
   SongList,
   SongViewHeading,
@@ -216,16 +216,15 @@ export function ListeningHistoryPage({
           </SongViewHeading>
           <SongList className={styles.list} aria-label={title} view={songView}>
             {visibleRows.map((row, index) => (
-              <MusicRow
+              <SongRow
                 key={row.key}
                 song={row.song}
                 layout={songLayout(songView)}
                 songs={songs}
                 locale={locale}
                 base={base}
-                coverUrl={player.coverUrl}
-                current={player.state.current?.id === row.songId}
-                playbackStatus={player.state.status}
+                position={index}
+                canStream={canStream}
                 context={
                   <div
                     className={`${styles.detail}${
@@ -242,14 +241,6 @@ export function ListeningHistoryPage({
                     )}
                   </div>
                 }
-                {...(canStream
-                  ? {
-                      onActivate: (activation) =>
-                        player.activate({ ...activation, position: index }),
-                    }
-                  : {})}
-                onPause={player.pause}
-                onResume={player.resume}
                 actions={
                   <>
                     <MetadataAction song={row.song} />
