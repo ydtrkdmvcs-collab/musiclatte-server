@@ -3,14 +3,16 @@ export type MusicRoute = {
   id?: string;
   query: URLSearchParams;
 };
+/** The music screen at an address. One trailing slash is ignored, as for every other screen. */
 export function musicRoute(location: string, base = '/'): MusicRoute | null {
-  const [path, search = ''] = location.split('?');
+  const [full, search = ''] = location.split('?');
+  const path = full!.replace(/\/$/, '');
   const prefix = `${base}music`;
   const query = new URLSearchParams(search);
-  if (path === prefix || path === `${prefix}/`) return { kind: 'folders', query };
+  if (path === prefix) return { kind: 'folders', query };
   if (path === `${prefix}/search`) return { kind: 'search', query };
-  const match = path?.slice(prefix.length).match(/^\/(folders|artists|albums)\/([^/]+)$/);
-  if (!path?.startsWith(prefix) || !match) return null;
+  const match = path.slice(prefix.length).match(/^\/(folders|artists|albums)\/([^/]+)$/);
+  if (!path.startsWith(prefix) || !match) return null;
   try {
     const id = decodeURIComponent(match[2]!);
     if (!id || id === '.' || id === '..' || id.length > 2048) return null;

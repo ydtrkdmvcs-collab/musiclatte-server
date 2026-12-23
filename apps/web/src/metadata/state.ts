@@ -52,7 +52,7 @@ export function applyMetadataChanges(
     : state;
 }
 
-/** Polling owns one cursor and one request per account/instance/policy generation. */
+/** Polling owns one cursor and one request per account and instance. */
 export function createMetadataSyncStore({
   client,
 }: {

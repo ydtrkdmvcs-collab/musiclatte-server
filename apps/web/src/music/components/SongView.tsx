@@ -7,13 +7,24 @@ export type SongView = 'list' | 'tiles';
 
 const storageKey = 'musiclatte.songView';
 
+function storedView(): SongView {
+  try {
+    return localStorage.getItem(storageKey) === 'tiles' ? 'tiles' : 'list';
+  } catch {
+    /* Preference persistence is optional. */
+    return 'list';
+  }
+}
+
 export function useSongView() {
-  const [view, setViewState] = useState<SongView>(() =>
-    localStorage.getItem(storageKey) === 'tiles' ? 'tiles' : 'list',
-  );
+  const [view, setViewState] = useState(storedView);
   const setView = (next: SongView) => {
     setViewState(next);
-    localStorage.setItem(storageKey, next);
+    try {
+      localStorage.setItem(storageKey, next);
+    } catch {
+      /* Use the in-memory preference. */
+    }
   };
   return [view, setView] as const;
 }

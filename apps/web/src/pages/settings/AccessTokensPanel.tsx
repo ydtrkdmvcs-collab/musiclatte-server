@@ -127,6 +127,14 @@ export function AccessTokensPanel({
       clearInterval(timer);
     };
   }, [client]);
+  const missed = useRef(unavailable);
+  useEffect(() => {
+    if (unavailable) missed.current = true;
+    // A read that is still running decides first whether another one is needed.
+    if (unavailable || !missed.current || busy) return;
+    missed.current = false;
+    if (!options || error) void refresh();
+  }, [unavailable, busy]);
   useEffect(() => {
     if (secret) {
       rawField.current?.focus({ preventScroll: true });

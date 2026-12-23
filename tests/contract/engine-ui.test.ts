@@ -2,10 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { engineFixture, engineFixtures } from '../support/engine-fixtures.js';
 import { createTestContext, browserHeaders, cookieOf, password } from '../support/auth-harness.js';
 import { createApp } from '../../apps/api/src/app.js';
-import {
-  availableEntries,
-  clientFeatures,
-} from '../../apps/web/src/capabilities/client-features.js';
+import { availableEntries } from '../../apps/web/src/capabilities/client-features.js';
 async function makeSUT() {
   const path = '../../apps/web/src/engine/client.js';
   const module = await import(path).catch(() => null);
@@ -13,9 +10,8 @@ async function makeSUT() {
   return module!;
 }
 describe('engine UI wire contract', () => {
-  /** The first settings consumer enables only the producer/account intersection. */
-  it('should enable the engine consumer at its owner Step', () => {
-    expect(clientFeatures['engine.manage']).toBe(true);
+  /** The settings panel needs support, permission and availability together. */
+  it('should offer the engine only to a ready manager', () => {
     for (const supported of [true, false])
       for (const permission of ['allowed', 'denied', 'unknown'] as const)
         for (const availability of ['available', 'temporarily_unavailable', 'unknown'] as const) {

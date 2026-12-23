@@ -16,6 +16,7 @@ export function BulkMetadataEditor({
   client,
   csrfToken,
   apiOrigin,
+  unavailable = false,
   onClose,
   onSubmitted,
 }: {
@@ -26,6 +27,7 @@ export function BulkMetadataEditor({
   client: MetadataClient;
   csrfToken: string;
   apiOrigin: string;
+  unavailable?: boolean;
   onClose: () => void;
   onSubmitted: (job: MetadataJob) => void;
 }) {
@@ -104,6 +106,7 @@ export function BulkMetadataEditor({
         csrfToken={csrfToken}
         apiOrigin={apiOrigin}
         canLyrics={false}
+        unavailable={unavailable}
         onClose={onClose}
         onSubmitted={onSubmitted}
       />

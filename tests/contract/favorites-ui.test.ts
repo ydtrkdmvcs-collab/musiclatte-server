@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { clientFeatures } from '../../apps/web/src/capabilities/client-features.js';
 import { cookieOf, createTestContext, origin } from '../support/auth-harness.js';
 
 describe('favorite web producer-consumer contract', () => {
@@ -11,7 +10,6 @@ describe('favorite web producer-consumer contract', () => {
 
   /** The enabled web client decodes authoritative order and reconciled set-state responses. */
   it('should consume the strict favorite producer through the typed browser client', async () => {
-    expect(clientFeatures['favorites.songs']).toBe(true);
     const modulePath = '../../apps/web/src/favorites/client.js';
     const module = await import(modulePath).catch(() => null);
     expect(module, 'favorite browser client should exist').not.toBeNull();

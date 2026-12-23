@@ -1,27 +1,13 @@
-import type { FeatureCapability, FeatureKey, CapabilitiesResponse } from '@musiclatte/contracts';
-/** S08 enables browsing; transport and future product consumers remain closed. */
-export const clientFeatures = {
-  'music.browse': true,
-  'music.stream': true,
-  'library.randomSongs': true,
-  'library.scan': true,
-  'library.deleteFile': true,
-  'playlists.read': true,
-  'playlists.write': true,
-  'favorites.songs': true,
-  'library.recentDownloads': true,
-  'imports.youtube': true,
-  'engine.manage': true,
-  'metadata.write': true,
-  'metadata.lyrics.write': true,
-  'metadata.curation': true,
-  'metadata.organization': false,
-  'automation.tokens': true,
-  'mixes.saved': true,
-  'listening.history': true,
-  'music.streamQuality': true,
-  'music.artistInfo': true,
-} satisfies Record<FeatureKey, boolean>;
+import {
+  featureKeys,
+  type CapabilitiesResponse,
+  type FeatureCapability,
+  type FeatureKey,
+} from '@musiclatte/contracts';
+
+/** Features this client offers nowhere on their own. Organizing files needs an access token. */
+const withoutEntry: ReadonlySet<FeatureKey> = new Set(['metadata.organization']);
+
 export function featureState(feature: FeatureCapability | undefined) {
   if (feature?.supported === false) return 'unsupported';
   if (feature?.permission === 'denied') return 'denied';
@@ -34,11 +20,8 @@ export function featureState(feature: FeatureCapability | undefined) {
     return 'available';
   return 'unknown';
 }
-export function availableEntries(
-  capabilities: CapabilitiesResponse | null,
-  implemented: Record<FeatureKey, boolean> = clientFeatures,
-): FeatureKey[] {
-  return (Object.keys(implemented) as FeatureKey[]).filter(
-    (key) => implemented[key] && featureState(capabilities?.features[key]) === 'available',
+export function availableEntries(capabilities: CapabilitiesResponse | null): FeatureKey[] {
+  return featureKeys.filter(
+    (key) => !withoutEntry.has(key) && featureState(capabilities?.features[key]) === 'available',
   );
 }

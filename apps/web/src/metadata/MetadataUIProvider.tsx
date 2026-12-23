@@ -11,6 +11,8 @@ interface MetadataUIContext {
   apiOrigin: string;
   csrfToken: string;
   canEdit: boolean;
+  /** An outage only postpones saving, so an open edit stays. */
+  editUnavailable?: boolean;
   canLyrics: boolean;
   canCuration?: boolean;
   canHistory: boolean;
@@ -49,9 +51,10 @@ export function MetadataUIProvider({
     setEditor(undefined);
     setAccepted(undefined);
   }, [sync.client]);
+  const keepsEdit = options.canEdit || options.editUnavailable === true;
   useEffect(() => {
-    if (!options.canEdit) setEditor(undefined);
-  }, [options.canEdit]);
+    if (!keepsEdit) setEditor(undefined);
+  }, [keepsEdit]);
   const copy = messages[options.locale];
   return (
     <Context.Provider value={{ ...options, open: setEditor, accept: submitted }}>
@@ -75,7 +78,7 @@ export function MetadataUIProvider({
           </Action>
         </aside>
       )}
-      {editor && sync.client && options.canEdit && (
+      {editor && sync.client && keepsEdit && (
         <MetadataEditor
           key={`${editor.trackId}:${editor.fileRevision}`}
           snapshot={editor}
@@ -83,6 +86,7 @@ export function MetadataUIProvider({
           apiOrigin={options.apiOrigin}
           csrfToken={options.csrfToken}
           canLyrics={options.canLyrics}
+          unavailable={!options.canEdit}
           client={sync.client}
           onSubmitted={submitted}
           onClose={close}

@@ -5,7 +5,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { PlayerProvider } from '../src/player/PlayerProvider';
 import { createQueue, setShuffle } from '../src/player/queue';
 const song = { id: 'tr-1', title: 'Synthetic song', isDir: false };
-const sections = { listening: true, mixes: true, curation: true, recent: true, favorites: true };
+const sections = [
+  'listening.history',
+  'mixes.saved',
+  'metadata.curation',
+  'library.recentDownloads',
+  'favorites.songs',
+] as const;
 afterEach(() => {
   cleanup();
   localStorage.clear();

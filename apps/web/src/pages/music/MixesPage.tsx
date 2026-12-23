@@ -23,6 +23,7 @@ export function MixesPage({
   apiOrigin,
   csrfToken,
   canStream,
+  unavailable = false,
   sections,
 }: {
   id?: string;
@@ -32,6 +33,7 @@ export function MixesPage({
   apiOrigin: string;
   csrfToken: string;
   canStream: boolean;
+  unavailable?: boolean;
   sections: MusicSectionAvailability;
 }) {
   const [songView, setSongView] = useSongView();
@@ -62,6 +64,7 @@ export function MixesPage({
   const [songs, setSongs] = useState<MusicEntry[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const controller = useRef(new AbortController());
   const operation = useRef<{ fingerprint: string; id: string } | null>(null);
   function fill(mix: SavedMix) {
@@ -73,11 +76,9 @@ export function MixesPage({
     setTo(mix.conditions.toYear?.toString() ?? '');
     setSize(String(mix.conditions.size));
   }
+  // The choices are read apart from the mix, so reading them again never replaces edited conditions.
   useEffect(() => {
     const abort = new AbortController();
-    controller.current = abort;
-    setLoading(true);
-    setError('');
     setOptionsError(false);
     void Promise.all([client.folders(abort.signal), client.genres(abort.signal)]).then(
       ([roots, tags]) => {
@@ -90,6 +91,13 @@ export function MixesPage({
         if (!abort.signal.aborted) setOptionsError(true);
       },
     );
+    return () => abort.abort();
+  }, [client, optionsAttempt]);
+  useEffect(() => {
+    const abort = new AbortController();
+    controller.current = abort;
+    setLoading(true);
+    setError('');
     void (
       id
         ? client.get(id, abort.signal).then((mix) => {
@@ -112,6 +120,15 @@ export function MixesPage({
       });
     return () => abort.abort();
   }, [client, id, attempt]);
+  const wasUnavailable = useRef(unavailable);
+  useEffect(() => {
+    if (wasUnavailable.current && !unavailable) {
+      if (optionsError) setOptionsAttempt((n) => n + 1);
+      // A mix that was read once may hold edits, so only a failed first read is repeated.
+      if (error && (!id || !saved)) setAttempt((n) => n + 1);
+    }
+    wasUnavailable.current = unavailable;
+  }, [unavailable]);
   const refreshKey = JSON.stringify(
     (songs ?? []).flatMap((song) =>
       metadata.state.trackVersions.has(song.id)
@@ -247,7 +264,7 @@ export function MixesPage({
               )}
               {cursor && (
                 <Action
-                  disabled={busy}
+                  disabled={busy || unavailable}
                   onClick={() =>
                     void run(async (signal) => {
                       const page = await client.list(signal, cursor);
@@ -338,14 +355,14 @@ export function MixesPage({
             />
             <p className={styles.help}>{copy['mix.scopeHelp']}</p>
             <div className={styles.actions}>
-              <Action type="submit" busy={busy}>
+              <Action type="submit" busy={busy} disabled={unavailable}>
                 {copy['mix.save']}
               </Action>
               {id && (
                 <Action
                   type="button"
                   variant="destructive"
-                  disabled={busy}
+                  disabled={busy || unavailable}
                   onClick={() => setConfirmDelete(true)}
                 >
                   {copy['mix.delete']}
@@ -356,7 +373,9 @@ export function MixesPage({
           {optionsError && (
             <p role="alert">
               {copy['mix.optionsError']}{' '}
-              <Action onClick={() => setAttempt((n) => n + 1)}>{copy['status.retry']}</Action>
+              <Action onClick={() => setOptionsAttempt((n) => n + 1)}>
+                {copy['status.retry']}
+              </Action>
             </p>
           )}
           {confirmDelete && id && saved && (
@@ -364,7 +383,7 @@ export function MixesPage({
               <p>{copy['mix.deleteHelp']}</p>
               <Action
                 variant="destructive"
-                disabled={busy}
+                disabled={busy || unavailable}
                 onClick={() =>
                   void run(async (signal) => {
                     const body = { expectedRevision: saved.revision, action: 'delete' };
@@ -390,6 +409,7 @@ export function MixesPage({
                 <Action
                   variant="secondary"
                   busy={busy}
+                  disabled={unavailable}
                   onClick={() =>
                     void run(async (signal) => {
                       const result = await client.songs(id, signal);

@@ -2,13 +2,8 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import { clientFeatures } from '../../apps/web/src/capabilities/client-features.js';
 
 describe('recent downloads wire contract', () => {
-  /** Step 11 pairs the recent producer with its implemented web consumer. */
-  it('should enable the implemented recent web consumer', () => {
-    expect(clientFeatures['library.recentDownloads']).toBe(true);
-  });
   /** Native consumers validate all states and reject selection-bearing unavailable items. */
   it('should export strict recent schemas and native decoder fixtures', async () => {
     const path = resolve('packages/contracts/src/recent.ts');

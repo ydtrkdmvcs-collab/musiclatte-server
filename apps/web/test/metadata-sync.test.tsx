@@ -378,6 +378,51 @@ describe('organization state batch store', () => {
     expect(screen.getByTestId('organization-state').textContent).toBe('organized:verified');
   });
 
+  /** An outage leaves failed rows behind; the end of that outage is the change that rereads them. */
+  it('should read failed organization states again when metadata becomes available', async () => {
+    let calls = 0;
+    const fetcher: typeof fetch = async () => {
+      calls++;
+      return calls === 1
+        ? Response.json({ error: { code: 'upstream_unavailable' } }, { status: 503 })
+        : Response.json({
+            schemaVersion: 1,
+            capturedAt: 1,
+            items: [
+              {
+                target: { kind: 'track', trackId: 'one' },
+                state: 'organized',
+                reason: 'verified',
+                stage: 'succeeded',
+                changedAt: 1,
+              },
+            ],
+          });
+    };
+    const tree = (available: boolean) => (
+      <MetadataSyncProvider
+        scope="account"
+        enabled={false}
+        available={available}
+        fetcher={fetcher}
+        apiOrigin=""
+        csrfToken="synthetic-csrf"
+      >
+        <OrganizationProbe trackId="one" />
+      </MetadataSyncProvider>
+    );
+    const view = render(tree(false));
+    await tick();
+    expect(screen.getByTestId('organization-state').textContent).toBe('error');
+    view.rerender(tree(false));
+    await tick();
+    expect(calls).toBe(1);
+    view.rerender(tree(true));
+    await tick();
+    expect(screen.getByTestId('organization-state').textContent).toBe('organized:verified');
+    expect(calls).toBe(2);
+  });
+
   /** Metadata completion invalidates status and trusts the subsequent server freshness projection. */
   it('should re-read organization state after metadata completion without assuming organized', async () => {
     let published = false;
@@ -620,13 +665,7 @@ describe('metadata player integration', () => {
               canRandom={false}
               canWritePlaylists={false}
               canFavorites={false}
-              sections={{
-                listening: false,
-                mixes: false,
-                curation: false,
-                recent: false,
-                favorites: false,
-              }}
+              sections={[]}
               csrfToken="synthetic"
             />
           </SelectionProvider>

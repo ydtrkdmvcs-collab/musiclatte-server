@@ -46,9 +46,6 @@ export function MetadataJobPage({ jobId }: { jobId: string }) {
       clearTimeout(timer);
     };
   }, [jobId, attempt, sync.client, ui.canHistory, sync.refresh]);
-  useEffect(() => {
-    document.title = `${copy['metadata.job']} · Musiclatte`;
-  }, [copy]);
   return (
     <div className={styles.page}>
       <header className={styles.heading}>

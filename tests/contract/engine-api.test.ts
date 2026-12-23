@@ -2,15 +2,11 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
-import {
-  availableEntries,
-  clientFeatures,
-} from '../../apps/web/src/capabilities/client-features.js';
+import { availableEntries } from '../../apps/web/src/capabilities/client-features.js';
 
 describe('engine wire contract', () => {
   /** Step 12 now owns the implemented settings consumer. */
   it('should expose engine settings only for the ready manager intersection', () => {
-    expect(clientFeatures['engine.manage']).toBe(true);
     expect(
       availableEntries({
         schemaVersion: 1,

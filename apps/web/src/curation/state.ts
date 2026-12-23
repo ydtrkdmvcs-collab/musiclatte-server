@@ -76,6 +76,3 @@ export function applyCurationResponse(
         : page,
   };
 }
-export function isCurationPath(path: string, base: string) {
-  return path === `${base}music/curation` || path === `${base}music/curation/`;
-}

@@ -2,10 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { recentFixtures } from '../../packages/test-support/src/recent-fixtures.js';
 import { createRecentContext } from '../support/recent-harness.js';
 import { safeReturnPath } from '../../apps/web/src/auth/guards.js';
-import {
-  availableEntries,
-  clientFeatures,
-} from '../../apps/web/src/capabilities/client-features.js';
+import { availableEntries } from '../../apps/web/src/capabilities/client-features.js';
 async function makeSUT() {
   const path = '../../apps/web/src/recent/client.js';
   const module = await import(path).catch(() => null);
@@ -15,7 +12,6 @@ async function makeSUT() {
 describe('recent UI producer consumer', () => {
   /** Only query-free canonical paths and available capabilities open the consumer. */
   it('should restore recent deep links and gate the music entry', () => {
-    expect(clientFeatures['library.recentDownloads']).toBe(true);
     for (const supported of [true, false])
       for (const permission of ['allowed', 'denied'] as const)
         for (const availability of ['available', 'temporarily_unavailable'] as const) {

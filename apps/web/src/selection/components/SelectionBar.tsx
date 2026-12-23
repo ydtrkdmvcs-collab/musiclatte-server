@@ -40,8 +40,10 @@ export function SelectionBar({
   const sync = useMetadataSync();
   const [bulk, setBulk] = useState(false);
   const closeBulk = useCallback(() => setBulk(false), []);
+  // An outage only postpones saving, so an open edit stays.
+  const keepsEdit = ui.canEdit || ui.editUnavailable === true;
   const selectionKey = JSON.stringify([state.scopeKey, state.items]);
-  useEffect(closeBulk, [selectionKey, ui.canEdit, sync.client, closeBulk]);
+  useEffect(closeBulk, [selectionKey, keepsEdit, sync.client, closeBulk]);
   const occurrenceCount = Math.max(
     state.items.length,
     pageItems.filter((item) => state.items.some((selected) => selected.id === item.id)).length,
@@ -93,11 +95,12 @@ export function SelectionBar({
       {ui.canEdit && Boolean(ui.bulkFields?.length) && state.items.length > 64 && (
         <p role="status">{copy['metadata.bulkLimit']}</p>
       )}
-      {bulk && ui.canEdit && sync.client && (
+      {bulk && keepsEdit && sync.client && (
         <BulkMetadataEditor
           ids={state.items.map((item) => item.id)}
           occurrenceCount={occurrenceCount}
           fields={ui.bulkFields ?? []}
+          unavailable={!ui.canEdit}
           locale={locale}
           client={sync.client}
           apiOrigin={apiOrigin}

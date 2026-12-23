@@ -38,12 +38,14 @@ function ImportJobItem({
   locale,
   store,
   disabled,
+  retryDisabled,
   onOriginal,
 }: {
   job: ImportJob;
   locale: Locale;
   store: Store;
   disabled: boolean;
+  retryDisabled: boolean;
   onOriginal: (id: string) => void;
 }) {
   const copy = messages[locale];
@@ -118,7 +120,7 @@ function ImportJobItem({
               <Action
                 className={styles.itemAction}
                 variant="secondary"
-                disabled={disabled}
+                disabled={disabled || retryDisabled}
                 onClick={() => void store.retry(job.id, item.id)}
                 aria-label={copy['imports.retryItem'].replace(
                   '{title}',
@@ -169,11 +171,13 @@ export function ImportPage({
   fetcher,
   apiOrigin,
   csrfToken,
+  unavailable = false,
 }: {
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
+  unavailable?: boolean;
 }) {
   const [store] = useState(() =>
     createImportStore(createImportClient({ fetcher, apiOrigin }), csrfToken),
@@ -191,9 +195,11 @@ export function ImportPage({
     document.querySelector<HTMLElement>('[data-page-heading]')?.focus({ preventScroll: true });
     return () => store.dispose();
   }, [store]);
+  const wasUnavailable = useRef(unavailable);
   useEffect(() => {
-    document.title = `${copy['imports.title']} · Musiclatte`;
-  }, [copy]);
+    if (wasUnavailable.current && !unavailable && state.error) void store.refresh();
+    wasUnavailable.current = unavailable;
+  }, [unavailable]);
   useEffect(() => {
     if (state.revision === seen.current) return;
     seen.current = state.revision;
@@ -227,6 +233,7 @@ export function ImportPage({
     if (originalJobId === id) document.getElementById(`import-${id}`)?.focus();
   }
   function submit() {
+    if (unavailable) return;
     let urls: string[];
     try {
       urls = parseImportInput(input);
@@ -316,7 +323,7 @@ export function ImportPage({
           <Action
             type="submit"
             busy={state.busy && state.pending?.kind === 'create'}
-            disabled={locked || !selected || !!state.error}
+            disabled={locked || unavailable || !selected || !!state.error}
           >
             {copy['imports.submit']}
           </Action>
@@ -344,7 +351,11 @@ export function ImportPage({
           description={copy[`error.${state.requestError}`]}
           action={
             <div className={styles.actions}>
-              <Action onClick={() => void store.retryRequest()} busy={state.busy}>
+              <Action
+                onClick={() => void store.retryRequest()}
+                busy={state.busy}
+                disabled={unavailable && state.pending?.kind !== 'cancel'}
+              >
                 {copy['imports.retryRequest']}
               </Action>
               <Action
@@ -380,6 +391,7 @@ export function ImportPage({
               locale={locale}
               store={store}
               disabled={locked}
+              retryDisabled={unavailable}
               onOriginal={showOriginal}
             />
           )),
@@ -391,6 +403,7 @@ export function ImportPage({
               locale={locale}
               store={store}
               disabled={locked}
+              retryDisabled={unavailable}
               onOriginal={showOriginal}
             />
           )),

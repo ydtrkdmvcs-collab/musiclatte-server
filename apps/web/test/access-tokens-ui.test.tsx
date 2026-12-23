@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Router } from '../src/app/Router';
+import { AccessTokensPanel } from '../src/pages/settings/AccessTokensPanel';
 import type { AccessToken } from '@musiclatte/contracts';
 const secret = 'mlpat_' + 'REDACTED_SYNTHETIC_TOKEN_'.padEnd(43, 'X');
 function fixture() {
@@ -38,7 +39,14 @@ function fixture() {
       return Response.json({
         schemaVersion: 1,
         instanceId: 'fixture',
-        revision: state.username + state.permission + state.availability,
+        // Like the server, the revision covers every feature state.
+        revision: [
+          state.username,
+          state.permission,
+          state.availability,
+          state.organizationPermission,
+          state.organizationAvailability,
+        ].join(),
         features: {
           'music.browse': { supported: false, permission: 'denied', availability: 'available' },
           'automation.tokens': {
@@ -455,4 +463,130 @@ it('explains optional lyrics, advertised fields and distinct organization readin
   expect(
     screen.getByRole('checkbox', { name: 'Organize media files' }) as HTMLInputElement,
   ).toHaveProperty('disabled', true);
+});
+
+/** Opens settings with an issued token on screen, then re-reads features as a window focus does. */
+async function issuedToken() {
+  const c = setup();
+  await c.user.type(await screen.findByRole('textbox', { name: 'Token name' }), 'Visible token');
+  await c.user.click(screen.getByRole('checkbox', { name: 'music' }));
+  await c.user.click(screen.getByRole('button', { name: 'Create token' }));
+  await screen.findByDisplayValue(secret);
+  await c.user.type(screen.getByRole('textbox', { name: 'Token name' }), 'Next draft');
+  const reads = () => c.calls.filter((call) => call.path.endsWith('/capabilities')).length;
+  const refocus = async () => {
+    const before = reads();
+    act(() => void window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    await act(async () => {});
+  };
+  return { ...c, refocus };
+}
+
+/** A one-time token cannot be shown twice, so an unrelated worker outage must not take it away. */
+it('keeps the one-time token and the draft when another feature changes on window focus', async () => {
+  const c = await issuedToken();
+  c.state.organizationAvailability = 'temporarily_unavailable';
+  await c.refocus();
+  await screen.findByText(
+    'Media organization is configured, but its worker is temporarily unavailable.',
+  );
+  expect(screen.getByDisplayValue(secret)).toBeTruthy();
+  expect(screen.getByDisplayValue('Next draft')).toBeTruthy();
+});
+
+/** While the server cannot confirm token permission, only the token actions stop. */
+it('keeps the one-time token while token management itself is temporarily unavailable', async () => {
+  const c = await issuedToken();
+  c.state.permission = 'unknown';
+  c.state.availability = 'temporarily_unavailable';
+  await c.refocus();
+  await screen.findByText('Token management is temporarily unavailable');
+  expect(screen.getByDisplayValue(secret)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Create token' })).toHaveProperty('disabled', true);
+  c.state.permission = 'allowed';
+  c.state.availability = 'available';
+  await c.refocus();
+  await waitFor(() =>
+    expect(screen.queryByText('Token management is temporarily unavailable')).toBeNull(),
+  );
+  expect(screen.getByDisplayValue(secret)).toBeTruthy();
+  expect(screen.getByDisplayValue('Next draft')).toBeTruthy();
+});
+
+it('reads once more when an outage ends while a failing read is still running', async () => {
+  const c = fixture();
+  let fail!: () => void;
+  const first = new Promise<Response>((done) => {
+    fail = () =>
+      done(
+        Response.json(
+          { schemaVersion: 1, error: { code: 'upstream_unavailable' } },
+          { status: 503 },
+        ),
+      );
+  });
+  let reads = 0;
+  const fetcher: typeof fetch = (input, init) =>
+    String(input).includes('/access-tokens/options') && ++reads === 1
+      ? first
+      : c.fetcher(input, init);
+  const panel = (unavailable: boolean) => (
+    <AccessTokensPanel
+      locale="en"
+      fetcher={fetcher}
+      apiOrigin=""
+      csrfToken="csrf-owner"
+      unavailable={unavailable}
+      metadataCapability={undefined}
+      organizationCapability={undefined}
+      onRetryCapabilities={() => {}}
+    />
+  );
+  const { rerender } = render(panel(false));
+  rerender(panel(true));
+  rerender(panel(false));
+  expect(reads).toBe(1);
+  fail();
+  await screen.findByRole('textbox', { name: 'Token name' });
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(reads).toBe(2);
+});
+
+it('removes the one-time token when permission is lost or the account changes', async () => {
+  const c = await issuedToken();
+  c.state.permission = 'denied';
+  await c.refocus();
+  await screen.findByText('You do not have permission to manage automation tokens.');
+  expect(screen.queryByDisplayValue(secret)).toBeNull();
+  c.state.permission = 'allowed';
+  await c.refocus();
+  await screen.findByRole('textbox', { name: 'Token name' });
+  expect(screen.queryByDisplayValue(secret)).toBeNull();
+  cleanup();
+
+  const other = await issuedToken();
+  other.state.username = 'another-owner';
+  await other.refocus();
+  await screen.findByText('another-owner');
+  const name = (await screen.findByRole('textbox', { name: 'Token name' })) as HTMLInputElement;
+  expect(name.value).toBe('');
+  expect(screen.queryByDisplayValue(secret)).toBeNull();
+});
+
+/** The panel stays mounted through an outage, so it reads again itself once the outage ends. */
+it('loads token options after an outage that began before they arrived', async () => {
+  const c = fixture();
+  c.state.availability = 'temporarily_unavailable';
+  setup(c);
+  await screen.findByText('Token management is temporarily unavailable');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Refresh tokens' })).toHaveProperty(
+      'disabled',
+      false,
+    ),
+  );
+  c.state.availability = 'available';
+  act(() => void window.dispatchEvent(new Event('focus')));
+  expect(await screen.findByRole('textbox', { name: 'Token name' })).toBeTruthy();
 });

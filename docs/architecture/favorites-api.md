@@ -31,7 +31,7 @@ The service does not parse IDs to guess entity type. Only exact presence in the 
 
 The Subsonic proof username selects the account-scoped upstream state. No favorite cache is shared between sessions or accounts. Synthetic two-account tests prove that a star written by one identity is absent from the other identity's GET result.
 
-Authenticated capabilities report `favorites.songs` as supported, allowed, and available. Web `clientFeatures` remain false until the Step 10 consumer, so this producer does not expose a UI by itself.
+Authenticated capabilities report `favorites.songs` as supported, allowed, and available. The web favorites screen opens from this capability.
 
 Existing gonic `/rest`, Musiclatte native, playlist routes and receipts, bot, management schema, and source media are unchanged. Live web/native round-trip verification remains Phase 2 Step 11.
 

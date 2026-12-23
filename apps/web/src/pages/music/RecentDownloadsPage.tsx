@@ -211,9 +211,6 @@ export function RecentDownloadsPage({
     if (failedRequest.current.kind === 'more')
       moreTarget.current?.scrollIntoView?.({ block: 'end' });
   }, [data]);
-  useEffect(() => {
-    document.title = `${copy['recent.title']} · Musiclatte`;
-  }, [copy]);
   const songs = data?.items.flatMap((item) => (item.state === 'ready' ? [item.song] : [])) ?? [];
   const metadataKey = JSON.stringify(
     songs.flatMap((song) =>

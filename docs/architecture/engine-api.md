@@ -126,9 +126,8 @@ enabled. Its opaque HMAC revision includes current identity, policy and capabili
 publishing policy content. Capability reads do not start engine work. Engine failure does not
 change API readiness or stored-music playback; imports retain their existing usable-active fallback.
 
-`apps/web/src/capabilities/client-features.ts` keeps `engine.manage=false`; contract tests verify
-that even an available producer cannot open its web entry. Settings/player/navigation, Gallery,
-gonic, bot and native trees are unchanged. No UI review debt or new translated copy is introduced.
+The settings page shows the engine panel from this capability. Gallery, gonic, bot and native trees
+are unchanged.
 
 ## Backup and rollback
 

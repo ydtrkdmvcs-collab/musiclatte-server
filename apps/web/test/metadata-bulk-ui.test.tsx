@@ -278,6 +278,58 @@ it('should offer bulk editing from the existing loaded selection toolbar', async
   }
 });
 
+/** An outage only postpones saving a bulk edit; losing permission takes it away. */
+it('should keep the bulk editor through an outage and close it without permission', async () => {
+  const { render, screen, fireEvent, cleanup } = await import('@testing-library/react');
+  const { vi } = await import('vitest');
+  const ui = await import('../src/metadata/MetadataUIProvider');
+  const sync = await import('../src/metadata/MetadataSyncProvider');
+  const { SelectionProvider } = await import('../src/selection/SelectionProvider');
+  const { SelectionBar } = await import('../src/selection/components/SelectionBar');
+  const permission = vi.spyOn(ui, 'useMetadataUI');
+  const allow = (canEdit: boolean, editUnavailable: boolean) =>
+    permission.mockReturnValue({
+      canEdit,
+      editUnavailable,
+      bulkFields: ['album'],
+      accept: () => {},
+    } as never);
+  const client = { read: () => new Promise(() => {}) };
+  vi.spyOn(sync, 'useMetadataSync').mockReturnValue({ client } as never);
+  const view = () => (
+    <SelectionProvider>
+      <SelectionBar
+        locale="en"
+        scopeLabel="Loaded songs"
+        pageItems={[{ id: 'A', order: 0 }]}
+        fetcher={fetch}
+        apiOrigin=""
+        csrfToken="synthetic"
+        canWrite={false}
+      />
+    </SelectionProvider>
+  );
+  try {
+    allow(true, false);
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByRole('button', { name: 'Select songs' }));
+    fireEvent.click(screen.getByRole('button', { name: /Select.*page|Select loaded/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit shared music information' }));
+    const dialog = screen.getByRole('dialog');
+
+    allow(false, true);
+    rerender(view());
+    expect(screen.getByRole('dialog')).toBe(dialog);
+
+    allow(false, false);
+    rerender(view());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+  }
+});
+
 /** A retry rereads only unsaved failures and requires review before a new operation is submitted. */
 it('should retry only the failed item with its fresh revision after review', async () => {
   const modules = import.meta.glob('../src/metadata/components/MetadataRetry.tsx');

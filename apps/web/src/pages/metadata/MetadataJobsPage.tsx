@@ -51,9 +51,6 @@ export function MetadataJobsPage() {
     void load();
     return () => request.current?.abort();
   }, [attempt, sync.client, ui.canHistory]);
-  useEffect(() => {
-    document.title = `${copy['metadata.history']} · Musiclatte`;
-  }, [copy]);
   return (
     <div className={styles.page}>
       <header className={styles.heading}>

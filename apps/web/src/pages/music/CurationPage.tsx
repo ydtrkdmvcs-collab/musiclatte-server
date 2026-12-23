@@ -26,6 +26,7 @@ export function CurationPage({
   fetcher,
   apiOrigin,
   canStream,
+  unavailable = false,
   sections,
 }: {
   base: string;
@@ -33,6 +34,7 @@ export function CurationPage({
   fetcher: typeof fetch;
   apiOrigin: string;
   canStream: boolean;
+  unavailable?: boolean;
   sections: MusicSectionAvailability;
 }) {
   const copy = messages[locale];
@@ -92,10 +94,12 @@ export function CurationPage({
     void load();
     return () => request.current?.abort();
   }, [client, query, attempt, sync.state.version, sync.client]);
-  useEffect(() => () => playing.current?.abort(), []);
+  const wasUnavailable = useRef(unavailable);
   useEffect(() => {
-    document.title = `${copy['curation.title']} · Musiclatte`;
-  }, [copy]);
+    if (wasUnavailable.current && !unavailable && state.error) retry((v) => v + 1);
+    wasUnavailable.current = unavailable;
+  }, [unavailable]);
+  useEffect(() => () => playing.current?.abort(), []);
   const date = (value: number) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(value);
   const data = state.data;
@@ -218,7 +222,11 @@ export function CurationPage({
           </label>
         </div>
         <div className={styles.actions}>
-          <Action variant="secondary" disabled={state.loading} onClick={() => retry((v) => v + 1)}>
+          <Action
+            variant="secondary"
+            disabled={state.loading || unavailable}
+            onClick={() => retry((v) => v + 1)}
+          >
             {copy['curation.refresh']}
           </Action>
           <p>{copy['curation.snapshotHelp']}</p>
@@ -236,7 +244,11 @@ export function CurationPage({
           state="error"
           title={copy['status.error']}
           description={copy[`error.${state.error}`]}
-          action={<Action onClick={() => retry((v) => v + 1)}>{copy['curation.restart']}</Action>}
+          action={
+            <Action disabled={unavailable} onClick={() => retry((v) => v + 1)}>
+              {copy['curation.restart']}
+            </Action>
+          }
         />
       )}
       {playError && <p role="alert">{copy[`error.${playError}`]}</p>}
@@ -319,7 +331,12 @@ export function CurationPage({
             })}
           </ul>
           {data.nextCursor && (
-            <Action variant="secondary" busy={state.loading} onClick={() => void load(true)}>
+            <Action
+              variant="secondary"
+              busy={state.loading}
+              disabled={unavailable}
+              onClick={() => void load(true)}
+            >
               {copy['curation.more']}
             </Action>
           )}

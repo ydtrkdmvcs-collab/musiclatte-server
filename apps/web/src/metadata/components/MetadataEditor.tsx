@@ -29,6 +29,7 @@ export function MetadataEditor({
   csrfToken,
   apiOrigin,
   canLyrics,
+  unavailable = false,
   onSubmitted,
   onClose,
 }: {
@@ -44,6 +45,8 @@ export function MetadataEditor({
   csrfToken: string;
   apiOrigin: string;
   canLyrics: boolean;
+  /** Editing is away for a while: the entered values stay and cannot be sent. */
+  unavailable?: boolean;
   onSubmitted: (job: MetadataJob) => void;
   onClose: () => void;
 }) {
@@ -669,7 +672,13 @@ export function MetadataEditor({
               />
             </fieldset>
           )}
-          <p role="status">{busy ? copy[review ? 'metadata.saving' : 'metadata.checking'] : ''}</p>
+          <p role="status">
+            {busy
+              ? copy[review ? 'metadata.saving' : 'metadata.checking']
+              : unavailable
+                ? copy['status.keptHelp']
+                : ''}
+          </p>
         </div>
         <footer className={styles.footer}>
           <Action variant="quiet" disabled={busy} onClick={onClose}>
@@ -682,7 +691,7 @@ export function MetadataEditor({
           )}
           <Action
             busy={busy}
-            disabled={submitted || !snapshot.editable}
+            disabled={submitted || unavailable || !snapshot.editable}
             onClick={() => void (review ? save() : prepare())}
           >
             {copy[review ? (uncertain ? 'metadata.resend' : 'metadata.save') : 'metadata.review']}

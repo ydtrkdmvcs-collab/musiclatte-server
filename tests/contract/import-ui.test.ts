@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  availableEntries,
-  clientFeatures,
-} from '../../apps/web/src/capabilities/client-features.js';
+import { availableEntries } from '../../apps/web/src/capabilities/client-features.js';
 import { safeReturnPath } from '../../apps/web/src/auth/guards.js';
 import { importResponseSchemas } from '../../packages/contracts/src/imports.js';
 import Fastify from 'fastify';
@@ -25,7 +22,6 @@ async function makeSUT() {
 describe('imports web consumer contract', () => {
   /** Consumer activation respects the complete producer capability intersection. */
   it('should enable only the implemented available imports feature', () => {
-    expect(clientFeatures['imports.youtube']).toBe(true);
     for (const permission of ['allowed', 'denied'] as const)
       for (const availability of ['available', 'temporarily_unavailable'] as const) {
         const entries = availableEntries({

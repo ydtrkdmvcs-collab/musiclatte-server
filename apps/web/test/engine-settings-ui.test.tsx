@@ -277,6 +277,28 @@ describe('engine settings', () => {
     expect(c.audioFactory).toHaveBeenCalledTimes(count);
     expect(screen.queryByText('private error')).toBeNull();
   });
+  /** A failed read stops polling, so the end of an outage must start it again. */
+  it('should read again after an outage without restarting for unrelated changes', async () => {
+    const context = createTestContext();
+    context.state.status = 503;
+    const c = makeSUT(context);
+    await screen.findByText('Could not refresh engine status');
+    const mounted = panel();
+    c.state.availability = 'temporarily_unavailable';
+    c.state.revision = '2';
+    fireEvent(window, new Event('focus'));
+    await waitFor(() =>
+      expect(c.calls.filter((call) => call.path.endsWith('/capabilities'))).toHaveLength(2),
+    );
+    await act(async () => {});
+    c.state.status = 200;
+    c.state.availability = 'available';
+    c.state.revision = '3';
+    fireEvent(window, new Event('focus'));
+    await ready();
+    expect(within(panel()).queryByRole('alert')).toBeNull();
+    expect(panel()).toBe(mounted);
+  });
   /** Unconfirmed actions require explicit refresh; a background read cannot silently unlock replay. */
   it('should retain an unknown action outcome until explicit recovery', async () => {
     const c = makeSUT();

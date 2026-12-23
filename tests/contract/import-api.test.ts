@@ -6,15 +6,11 @@ import {
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  availableEntries,
-  clientFeatures,
-} from '../../apps/web/src/capabilities/client-features.js';
+import { availableEntries } from '../../apps/web/src/capabilities/client-features.js';
 
 describe('import wire contract', () => {
   /** S10 enables the web consumer after the producer contract is ready. */
   it('should enable the completed imports web consumer', () => {
-    expect(clientFeatures['imports.youtube']).toBe(true);
     expect(
       availableEntries({
         schemaVersion: 1,

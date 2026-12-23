@@ -2,8 +2,8 @@
 
 Phase 3 Step 05 adds account-scoped durable import admission and history. API handlers never
 run a downloader, spawn a process, scan gonic, or probe the music filesystem. The existing worker
-claims the committed queued items. Web `clientFeatures['imports.youtube']` remains false until
-its consumer Step, independently of this server producer.
+claims the committed queued items. The web imports screen opens from the
+`imports.youtube` capability.
 
 ## Wire and authentication
 

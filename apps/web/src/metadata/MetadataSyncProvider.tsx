@@ -39,13 +39,17 @@ export function MetadataSyncProvider({
   children,
   scope,
   enabled,
+  available = true,
   fetcher,
   apiOrigin,
   csrfToken,
 }: {
   children: ReactNode;
+  /** Only another account may change this: a new scope discards the feed and its open consumers. */
   scope: string;
   enabled: boolean;
+  /** Reads that failed during an outage run again when this returns. */
+  available?: boolean;
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
@@ -101,6 +105,14 @@ export function MetadataSyncProvider({
       window.removeEventListener('offline', connectivity);
     };
   }, [store, organizationStore, enabled]);
+  const wasAvailable = useRef(available);
+  useEffect(() => {
+    if (!wasAvailable.current && available) {
+      store.refresh();
+      organizationStore.refresh();
+    }
+    wasAvailable.current = available;
+  }, [available, store, organizationStore]);
   useEffect(() => {
     if (!state.statusVersion) return;
     const trackIds = new Set<string>();

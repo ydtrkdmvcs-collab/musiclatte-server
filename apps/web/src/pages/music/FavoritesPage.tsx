@@ -55,10 +55,6 @@ export function FavoritesPage({
   });
 
   useEffect(() => {
-    document.title = `${copy['favorites.title']} · Musiclatte`;
-  }, [copy]);
-
-  useEffect(() => {
     selection.dispatch({ type: 'scope', key: selectionKey });
     return () => selection.dispatch({ type: 'leave', key: selectionKey });
   }, [selection.dispatch, selectionKey]);

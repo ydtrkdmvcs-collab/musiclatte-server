@@ -108,6 +108,13 @@ export function EngineStatusPanel({
       readGeneration.current++;
     };
   }, [client]);
+  const wasUnavailable = useRef(unavailable);
+  useEffect(() => {
+    // A failed read stops polling until recovery. An unconfirmed action still needs the user.
+    if (wasUnavailable.current && !unavailable && error && error !== 'outcome_unknown')
+      if (life.current) void read(life.current, true);
+    wasUnavailable.current = unavailable;
+  }, [unavailable]);
   useEffect(() => {
     if (!busy && !accepted && trigger.current && document.activeElement === actionGroup.current) {
       trigger.current.focus({ preventScroll: true });

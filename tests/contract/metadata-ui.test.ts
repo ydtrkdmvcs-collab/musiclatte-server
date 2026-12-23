@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { clientFeatures } from '../../apps/web/src/capabilities/client-features';
 import { safeReturnPath } from '../../apps/web/src/auth/guards';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -24,11 +23,8 @@ function token(css: string, name: string) {
 }
 
 describe('single metadata UI contract', () => {
-  /** Only implemented single-field consumers open; implemented automation consumers open in Phase 6. */
-  it('should enable metadata and lyrics consumers with source-only UI verification tools', () => {
-    expect(clientFeatures['metadata.write']).toBe(true);
-    expect(clientFeatures['metadata.lyrics.write']).toBe(true);
-    expect(clientFeatures['metadata.curation']).toBe(true);
+  /** The browser scenarios run against this source-only harness. */
+  it('should keep the source-only UI verification tools', () => {
     expect(existsSync('tools/verification/metadata-ui-harness.ts')).toBe(true);
   });
   /** Safe post-login history re-entry preserves the SPA base and rejects ambiguous paths. */

@@ -467,11 +467,8 @@ describe('login shell', () => {
     expect(window.location.pathname).toBe('/latte/settings');
   });
   /** Feature decisions distinguish denied, unsupported and uncertain availability. */
-  it('should intersect implemented features with explicit server permission', async () => {
-    const { featureState, clientFeatures } = await moduleAt('capabilities/client-features.ts');
-    expect(clientFeatures['music.browse']).toBe(true);
-    expect(clientFeatures['music.stream']).toBe(true);
-    expect(clientFeatures['library.randomSongs']).toBe(true);
+  it('should distinguish why the server does not offer a feature', async () => {
+    const { availableEntries, featureState } = await moduleAt('capabilities/client-features.ts');
     expect(
       featureState({ supported: false, permission: 'allowed', availability: 'available' }),
     ).toBe('unsupported');
@@ -486,6 +483,14 @@ describe('login shell', () => {
       }),
     ).toBe('unavailable');
     expect(featureState(undefined)).toBe('unknown');
+    // Organizing files is done with an access token, so an account never gets an entry for it.
+    const available = { supported: true, permission: 'allowed', availability: 'available' };
+    expect(
+      availableEntries({
+        ...capabilities,
+        features: { 'metadata.organization': available, 'metadata.write': available },
+      }),
+    ).toEqual(['metadata.write']);
   });
   /** A late session or capability response cannot resurrect a logged-out account. */
   it('should ignore stale requests after logout', async () => {

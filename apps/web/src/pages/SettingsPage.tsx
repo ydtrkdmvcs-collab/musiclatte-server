@@ -3,11 +3,11 @@ import type { PlaybackPreference } from '../player/use-playback-quality';
 import { AccessTokensPanel } from './settings/AccessTokensPanel';
 import { ScanSettingsPanel } from './settings/ScanSettingsPanel';
 import { EngineStatusPanel } from './settings/EngineStatusPanel';
-import { clientFeatures } from '../capabilities/client-features';
 import type { SessionState } from '../auth/session-store';
 import { messages, type Locale } from '../i18n';
 import styles from '../app/Shell.module.css';
 export function SettingsPage({
+  accountScope,
   playbackQuality,
   state,
   locale,
@@ -15,6 +15,8 @@ export function SettingsPage({
   apiOrigin,
   onRetryCapabilities,
 }: {
+  /** Panels hold drafts and one-time values, so they live exactly as long as the account does. */
+  accountScope: string;
   playbackQuality?: { enabled: boolean; preference: PlaybackPreference };
   state: SessionState;
   locale: Locale;
@@ -25,7 +27,6 @@ export function SettingsPage({
   const copy = messages[locale];
   const feature = state.capabilities?.features['engine.manage'];
   const manager =
-    clientFeatures['engine.manage'] &&
     feature?.supported === true &&
     feature.permission === 'allowed' &&
     ['available', 'temporarily_unavailable'].includes(feature.availability);
@@ -42,12 +43,7 @@ export function SettingsPage({
         state.capabilities?.features['library.scan']?.permission === 'allowed' &&
         state.capabilities.features['library.scan']?.supported === true && (
           <ScanSettingsPanel
-            key={JSON.stringify([
-              state.session.username,
-              state.session.csrfToken,
-              state.capabilities.instanceId,
-              state.capabilities.revision,
-            ])}
+            key={accountScope}
             locale={locale}
             fetcher={fetcher}
             apiOrigin={apiOrigin}
@@ -55,19 +51,13 @@ export function SettingsPage({
             onRetryCapabilities={onRetryCapabilities}
           />
         )}
-      {clientFeatures['automation.tokens'] &&
-        state.session &&
+      {state.session &&
         !state.busy &&
         state.capabilities?.features['automation.tokens']?.supported === true &&
-        (state.capabilities.features['automation.tokens']?.permission === 'allowed' ? (
+        // The server reports an unknown permission during an outage; only a refusal closes the panel.
+        (state.capabilities.features['automation.tokens']?.permission !== 'denied' ? (
           <AccessTokensPanel
-            key={JSON.stringify([
-              state.session.username,
-              state.session.csrfToken,
-              state.capabilities.instanceId,
-              state.capabilities.revision,
-              state.capabilities.features['automation.tokens'],
-            ])}
+            key={accountScope}
             locale={locale}
             fetcher={fetcher}
             apiOrigin={apiOrigin}
@@ -87,13 +77,7 @@ export function SettingsPage({
         ))}
       {manager && state.session && (
         <EngineStatusPanel
-          key={JSON.stringify([
-            state.capabilities?.instanceId,
-            state.capabilities?.revision,
-            state.session.username,
-            state.session.csrfToken,
-            feature,
-          ])}
+          key={accountScope}
           locale={locale}
           fetcher={fetcher}
           apiOrigin={apiOrigin}

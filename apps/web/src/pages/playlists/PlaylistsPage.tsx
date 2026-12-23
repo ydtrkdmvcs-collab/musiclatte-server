@@ -111,10 +111,6 @@ export function PlaylistsPage({
     };
   }, [attempt, client]);
 
-  useEffect(() => {
-    document.title = `${copy['playlists.title']} · Musiclatte`;
-  }, [copy]);
-
   return (
     <div className={styles.page}>
       <div className={styles.topline}>

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { clientFeatures } from '../../apps/web/src/capabilities/client-features.js';
 import { createPlaylistClient } from '../../apps/web/src/playlists/client.js';
 import { cookieOf, createTestContext, origin } from '../support/auth-harness.js';
 
@@ -28,8 +27,6 @@ describe('playlist web producer-consumer contract', () => {
       position: 0,
       song: { id: 'tr-A' },
     });
-    expect(clientFeatures['playlists.read']).toBe(true);
-    expect(clientFeatures['playlists.write']).toBe(true);
 
     const fetcher: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
