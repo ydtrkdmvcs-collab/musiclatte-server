@@ -50,7 +50,6 @@ interface Files {
 }
 interface PolicyModule {
   loadImportPolicy: (path: string | undefined, enabled: boolean) => Policy;
-  resolveLibrary: (policy: Policy, username: string, libraryId: string) => Library;
 }
 interface ProcessOptions {
   executable: string;
@@ -197,20 +196,11 @@ describe('import account policy', () => {
     });
     writeFileSync(path, JSON.stringify(policyFixture()));
     const policy = sut.loadImportPolicy(path, true);
-    expect(sut.resolveLibrary(policy, 'alice', 'library-1')).toMatchObject({
+    expect(policy.libraries[0]).toMatchObject({
       musicFolderId: '1',
       relativeRoot: 'owner/imports',
       watchExternalMp3: false,
     });
-    for (const [user, id] of [
-      ['bob', 'library-1'],
-      ['Alice', 'library-1'],
-      ['alice', 'missing'],
-    ])
-      expect(() => sut.resolveLibrary(policy, user!, id!)).toThrow('library_denied');
-    expect(() =>
-      sut.resolveLibrary(sut.loadImportPolicy(undefined, false), 'alice', 'library-1'),
-    ).toThrow('library_denied');
     expect(Object.isFrozen(policy)).toBe(true);
     expect(Object.isFrozen(policy.libraries)).toBe(true);
     expect(Object.isFrozen(policy.libraries[0])).toBe(true);

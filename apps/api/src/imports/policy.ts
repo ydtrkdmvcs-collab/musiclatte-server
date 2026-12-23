@@ -142,16 +142,3 @@ export function loadImportPolicy(path: string | undefined, enabled: boolean): Im
     throw new Error('invalid_import_policy');
   }
 }
-export function resolveLibrary(
-  policy: ImportPolicy,
-  username: string,
-  libraryId: string,
-): ImportLibrary {
-  const library =
-    policy.enabled &&
-    policy.libraries.find(
-      (entry) => entry.id === libraryId && entry.allowedUsers.includes(username),
-    );
-  if (!library) throw new Error('library_denied');
-  return library;
-}

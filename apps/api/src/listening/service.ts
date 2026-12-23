@@ -1,4 +1,4 @@
-import { decodeListeningEvent, type MusicEntry } from '@musiclatte/contracts';
+import { decodeListeningEvent, listeningThresholdMs, type MusicEntry } from '@musiclatte/contracts';
 import { ApiError, upstreamError, type SessionService } from '../auth/session-service.js';
 import { SubsonicError } from '../subsonic/errors.js';
 import type { ListeningTopAnchor, StoredListeningEvent } from '../storage/listening-repository.js';
@@ -70,11 +70,8 @@ export function createListeningService(service: SessionService) {
         throw new ApiError(400, 'invalid_request');
       const song = await v.upstream.getSong(input.songId, { signal });
       if (song.isDir || song.id !== input.songId) throw new ApiError(400, 'invalid_request');
-      const threshold =
-        typeof song.duration === 'number' && Number.isFinite(song.duration) && song.duration > 0
-          ? Math.min(song.duration * 500, 240000)
-          : 240000;
-      if (input.listenedMs < threshold) throw new ApiError(400, 'invalid_request');
+      if (input.listenedMs < listeningThresholdMs(song.duration))
+        throw new ApiError(400, 'invalid_request');
       current(v, signal);
       let stored;
       try {

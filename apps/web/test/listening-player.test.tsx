@@ -9,7 +9,8 @@ afterEach(() => {
 class AudioFixture extends EventTarget {
   src = '';
   currentTime = 0;
-  duration = 120;
+  /** Shorter than the catalog's 120 seconds, which decide when a listen counts. */
+  duration = 118;
   volume = 1;
   paused = true;
   ended = false;
@@ -61,7 +62,13 @@ it('should record actual playback and repeat-one as distinct instances', async (
   fireEvent.click(screen.getByText('Start'));
   act(() => audio.emit('playing'));
   await act(async () => {
-    now += 60000;
+    now += 59000;
+    audio.currentTime = 59;
+    audio.emit('timeupdate');
+  });
+  expect(bodies).toHaveLength(0);
+  await act(async () => {
+    now += 1000;
     audio.currentTime = 60;
     audio.emit('timeupdate');
   });

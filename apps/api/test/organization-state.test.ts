@@ -3,9 +3,9 @@ import {
   advanceOrganizationState,
   conflictOrganizationState,
   failOrganizationState,
-  initialOrganizationState,
   organizationPathDrivingFields,
   organizationStages,
+  type OrganizationState,
 } from '../src/metadata/organization-state.js';
 
 describe('organization state machine', () => {
@@ -22,7 +22,7 @@ describe('organization state machine', () => {
 
   it('accepts only the ordered happy path', () => {
     const path = organizationStages.slice(1, -3);
-    let state = initialOrganizationState();
+    let state: OrganizationState = { stage: 'queued', errorCode: null, nextOwner: null };
     for (const stage of path) state = advanceOrganizationState(state, stage);
     expect(state.stage).toBe('succeeded');
     expect(() => advanceOrganizationState(state, 'verifying')).toThrow('invalid_transition');

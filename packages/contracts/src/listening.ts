@@ -13,6 +13,15 @@ export interface ListeningEventInput {
   qualifiedAt: string;
   listenedMs: number;
 }
+/**
+ * How long a song must be heard to count as one listen: half of it, at most four minutes. The
+ * client and the server must judge by the same duration, the one in the song's catalog entry.
+ */
+export function listeningThresholdMs(durationSeconds?: number): number {
+  return durationSeconds !== undefined && Number.isFinite(durationSeconds) && durationSeconds > 0
+    ? Math.min(durationSeconds * 500, 240_000)
+    : 240_000;
+}
 export function decodeListeningEvent(value: unknown): ListeningEventInput {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid listening event');

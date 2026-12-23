@@ -38,8 +38,7 @@ roots fail with `invalid_import_policy`. Root overlap comparison conservatively 
 even across music folder IDs, since different upstream folder IDs can alias a physical mount. Sibling
 roots such as `owner/imports` and `owner/imports-other` remain distinct. The same account may belong to
 several libraries; account matching itself is exact and case-sensitive. Empty allowlists deny access.
-`resolveLibrary(policy, username, libraryId)` returns only the configured library mapping or
-`library_denied`; clients cannot supply a filesystem path.
+Clients name a library ID only; they cannot supply a filesystem path.
 
 `readImportConfig(env)` defaults `IMPORTS_ENABLED` to `false`. Disabled mode does not read a policy
 file or require worker credentials. Enabled mode requires `IMPORT_POLICY_PATH` (absolute),

@@ -1,3 +1,4 @@
+import type { MetadataPatch } from '@musiclatte/contracts';
 import { SCHEMA_VERSION } from '../src/storage/database.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
@@ -301,5 +302,45 @@ describe('metadata storage', () => {
       'metadata_rechecks',
       'metadata_worker_state',
     ]);
+  });
+  /** A cover that expired or was never uploaded is refused when the job is saved, for both cover edits. */
+  it.each(['set', 'replaceAll'] as const)('should refuse a missing cover for %s', async (op) => {
+    const { createMetadataRepository } = await import('../src/storage/metadata-repository.js');
+    context = await createTestContext();
+    const c = context;
+    c.sessions.create(proof);
+    c.mediaLinks.create({
+      id: 'media-1',
+      libraryId: 'library-1',
+      relativeFileKey: 'synthetic.mp3',
+      gonicSongId: 'song-1',
+    });
+    const repository = createMetadataRepository({ database: c.db, clock: () => 1000 });
+    expect(() =>
+      repository.createOrReplay({
+        id: 'job-1',
+        identityKey: 'a'.repeat(64),
+        libraryId: 'library-1',
+        operationIdHash: 'b'.repeat(64),
+        requestHash: 'c'.repeat(64),
+        items: [
+          {
+            id: 'item-1',
+            mediaLinkId: 'media-1',
+            fileIdentity: 'd'.repeat(64),
+            bindingRevision: 1,
+            trackId: 'song-1',
+            expectedRevision: 'revision',
+            expectedDigest: 'e'.repeat(64),
+            actorSessionId: String(
+              c.db.connection.prepare('SELECT id_hash FROM sessions').get()!.id_hash,
+            ),
+            policyRevision: 1,
+            patch: { cover: { op, uploadId: 'missing' } } as MetadataPatch,
+          },
+        ],
+      }),
+    ).toThrow('conflict');
+    expect(repository.getJob('job-1', 'a'.repeat(64))).toBeNull();
   });
 });

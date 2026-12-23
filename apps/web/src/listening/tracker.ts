@@ -1,7 +1,6 @@
-import type { ListeningEventInput } from '@musiclatte/contracts';
+import { listeningThresholdMs, type ListeningEventInput } from '@musiclatte/contracts';
 export interface ListeningSample {
   time: number;
-  duration?: number;
   rate?: number;
   paused?: boolean;
   seeking?: boolean;
@@ -28,7 +27,7 @@ export function createListeningTracker({
 }) {
   let current: {
     songId: string;
-    duration: number;
+    duration: number | undefined;
     startedAt: number | null;
     intervals: [number, number][];
     sent: boolean;
@@ -77,8 +76,7 @@ export function createListeningTracker({
     if (current.startedAt === null || current.sent) return;
     const union = current.intervals.reduce((sum, [start, end]) => sum + (end - start) * 1000, 0);
     const listenedMs = Math.floor(Math.min(union, wallClock() - current.startedAt));
-    const threshold = current.duration > 0 ? Math.min(current.duration * 500, 240000) : 240000;
-    if (listenedMs >= threshold && listenedMs > 0) {
+    if (listenedMs >= listeningThresholdMs(current.duration) && listenedMs > 0) {
       const event = Object.freeze({
         eventId: eventId(),
         songId: current.songId,
@@ -91,10 +89,11 @@ export function createListeningTracker({
     }
   }
   return {
+    /** `duration` is the catalog's. The server judges by it, so no measured one may replace it. */
     start(songId: string, duration?: number) {
       current = {
         songId,
-        duration: Number.isFinite(duration) && duration! > 0 ? duration! : 0,
+        duration,
         startedAt: null,
         intervals: [],
         sent: false,
@@ -111,8 +110,6 @@ export function createListeningTracker({
     },
     observe(type: string, sample: ListeningSample) {
       if (!current) return;
-      if (Number.isFinite(sample.duration) && sample.duration! > 0)
-        current.duration = sample.duration!;
       if (type === 'playing') {
         if (current.startedAt === null) current.startedAt = wallClock();
         active = true;

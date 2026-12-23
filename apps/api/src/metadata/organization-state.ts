@@ -34,10 +34,6 @@ const next: Partial<Record<OrganizationStage, OrganizationStage>> = {
   verifying: 'succeeded',
 };
 
-export function initialOrganizationState(): OrganizationState {
-  return { stage: 'queued', errorCode: null, nextOwner: null };
-}
-
 export function advanceOrganizationState(
   state: OrganizationState,
   stage: OrganizationStage,

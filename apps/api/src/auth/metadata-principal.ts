@@ -47,9 +47,6 @@ export async function verifyAccessTokenPrincipal(
   };
 }
 export type MetadataPrincipal = Awaited<ReturnType<typeof verifyMetadataPrincipal>>;
-export function revalidatePrincipal(principal: MetadataPrincipal) {
-  return principal.revalidate();
-}
 export type VerifiedMetadataActor =
   | Awaited<ReturnType<SessionService['verify']>>
   | Extract<MetadataPrincipal, { kind: 'access_token' }>;
