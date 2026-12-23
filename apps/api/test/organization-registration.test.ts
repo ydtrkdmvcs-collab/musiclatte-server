@@ -162,10 +162,10 @@ it('reuses an already-visible exact path during gonic recovery without another f
   ).toHaveLength(0);
 });
 
-it('keeps audio mismatch in gonic-owned recovery without rebinding', async () => {
+it('reports an audio mismatch without rebinding', async () => {
   const s = await setup('new-song', '0'.repeat(64));
   await expect(s.service.process(claim)).rejects.toThrow('audio_mismatch');
-  expect(s.calls).toEqual(['scanning', 'recovery_required']);
+  expect(s.calls).toEqual(['scanning']);
 });
 
 it.each(['zero', 'multiple'] as const)(
@@ -179,7 +179,7 @@ it.each(['zero', 'multiple'] as const)(
         id: 'other-song',
       });
     await expect(s.service.process(claim)).rejects.toThrow();
-    expect(s.calls).toEqual(['scanning', 'recovery_required']);
+    expect(s.calls).toEqual(['scanning']);
   },
 );
 
@@ -212,4 +212,22 @@ it('does not release a scan lease owned by another worker', async () => {
   expect(context.db.connection.prepare('SELECT owner FROM registration_cycle').get()).toEqual({
     owner: 'other-owner',
   });
+});
+
+/** Gonic can report the end of a scan before the moved file appears in its folders. */
+it('should wait for a moved file that gonic shows only after the scan ended', async () => {
+  const s = await setup();
+  const album = s.fixture.directories.album!;
+  s.fixture.directories.album = [];
+  let looks = 0;
+  const { registrationDirectory } = s.scanClient;
+  s.scanClient.registrationDirectory = async (id, options) => {
+    if (id === 'album' && (looks += 1) === 3) s.fixture.directories.album = album;
+    return registrationDirectory(id, options);
+  };
+  await s.service.process(claim);
+  expect(s.calls).toEqual(['scanning', 'bind:new-song', 'reconcile', 'complete:new-song']);
+  expect(
+    s.upstream.requests.filter((request) => request.pathname.endsWith('startScan')),
+  ).toHaveLength(1);
 });

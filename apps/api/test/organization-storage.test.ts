@@ -753,7 +753,7 @@ describe('organization storage', () => {
     const recovery = recoveryRepository.claimNext({
       workerId: 'recovery-worker',
       leaseDurationMs: 100,
-      recoveryOnly: true,
+      works: ['recover'],
     })!;
     expect(recovery).toMatchObject({
       stage: 'recovery_required',
@@ -763,9 +763,8 @@ describe('organization storage', () => {
     expect(
       s.c.db.connection.prepare('SELECT error_code,next_owner FROM organization_items').get(),
     ).toEqual({ error_code: 'worker_interrupted', next_owner: 'filesystem' });
-    recoveryRepository.transition({
+    recoveryRepository.fail({
       ...recovery,
-      stage: 'recovery_required',
       errorCode: 'identity_mismatch',
     });
     expect(
@@ -781,7 +780,7 @@ describe('organization storage', () => {
     const file = s.repository.claimNext({
       workerId: 'filesystem-worker',
       leaseDurationMs: 30_000,
-      fileOnly: true,
+      works: ['move'],
     })!;
     s.repository.recordReferences({
       ...file,
@@ -793,12 +792,11 @@ describe('organization storage', () => {
     const registration = s.repository.claimNext({
       workerId: 'gonic-worker',
       leaseDurationMs: 30_000,
-      registrationOnly: true,
+      works: ['register'],
     })!;
     s.repository.transition({ ...registration, stage: 'scanning' });
-    s.repository.transition({
+    s.repository.fail({
       ...registration,
-      stage: 'recovery_required',
       errorCode: 'registration_pending',
     });
 
@@ -808,10 +806,10 @@ describe('organization storage', () => {
         .get(),
     ).toEqual({ lease_owner: null, lease_expires_at: null, next_owner: 'gonic' });
     expect(
-      s.repository.claimNext({
+      createOrganizationRepository({ database: s.c.db, clock: () => 6_000 }).claimNext({
         workerId: 'gonic-recovery-worker',
         leaseDurationMs: 30_000,
-        registrationOnly: true,
+        works: ['register'],
       }),
     ).toMatchObject({
       stage: 'recovery_required',
@@ -874,7 +872,7 @@ describe('organization storage', () => {
     const registration = s.repository.claimNext({
       workerId: 'gonic',
       leaseDurationMs: 100,
-      registrationOnly: true,
+      works: ['register'],
     })!;
     s.repository.transition({ ...registration, stage: 'scanning' });
     const claimEpoch = String(
@@ -1048,7 +1046,7 @@ describe('organization storage', () => {
       const registration = s.repository.claimNext({
         workerId: 'gonic',
         leaseDurationMs: 100,
-        registrationOnly: true,
+        works: ['register'],
       })!;
       s.repository.transition({ ...registration, stage: 'scanning' });
 
@@ -1252,7 +1250,7 @@ describe('organization storage', () => {
     const registration = s.repository.claimNext({
       workerId: 'gonic',
       leaseDurationMs: 100,
-      registrationOnly: true,
+      works: ['register'],
     })!;
     s.repository.transition({ ...registration, stage: 'scanning' });
     expect(

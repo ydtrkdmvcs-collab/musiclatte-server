@@ -118,6 +118,13 @@ or organization preview reports a collision. A `ready` preview uses `organizatio
 server-reported `recovery_required` checkpoint. Polling and automatic recovery are bounded.
 `response` means that a server response did not match its contract.
 
+An organization job that has not moved its file yet waits while Gonic, the database, or the file is
+unavailable, for up to one day after it was accepted. Failed recovery repeats with growing pauses of
+up to 15 minutes. Its stage does not change meanwhile, so read `status` again later instead of
+submitting again; `retry` starts a waiting recovery at once. After an offline restore or an
+invalidated authorization policy, a job that still has to move favorites and playlists cannot
+continue: it stays at `recovery_required` with `permission_changed`, and `retry` answers `http_409`.
+
 ## Collection batch lifecycle
 
 ### Explicit reconsideration after completion

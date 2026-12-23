@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { MetadataPatch } from '@musiclatte/contracts';
+import { transientSqliteContention } from '../storage/sqlite-contention.js';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { CredentialVault } from '../security/credential-vault.js';
 import type { MetadataWork } from '../metadata/worker.js';
@@ -296,7 +297,8 @@ export function createMetadataJobAuthorizer(options: {
           policyRevision: work.policyRevision,
           proof,
         };
-      } catch {
+      } catch (error) {
+        if (transientSqliteContention(error)) throw error;
         throw new Error('permission_changed');
       }
     },
@@ -344,7 +346,8 @@ export function createMetadataJobAuthorizer(options: {
         )
           throw new Error();
         return { ...binding, policyRevision: intent.policyRevision, proof, intent };
-      } catch {
+      } catch (error) {
+        if (transientSqliteContention(error)) throw error;
         throw new Error('permission_changed');
       }
     },

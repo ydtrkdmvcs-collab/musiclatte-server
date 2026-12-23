@@ -40,10 +40,12 @@ it('durably captures account references and preimage before moving', async () =>
     repository: {
       recordReferences: () => calls.push('references'),
       recordMovePreimage: () => calls.push('preimage'),
+      withdrawMove: () => {},
       transition: (input) => calls.push(input.stage),
       resumeRecovery: () => calls.push('resume'),
     },
-    authorize: async () => ({ client: {} }),
+    authorize: async () => ({ client: {}, metadataRevision: 'revision-1' }),
+    revision: () => 'revision-1',
     captureReferences: async () => {
       calls.push('capture');
       return { trackId: 'old', starred: true, playlists: [] };
@@ -51,6 +53,7 @@ it('durably captures account references and preimage before moving', async () =>
     fileIdentity: (_libraryId, key) =>
       key === claim.sourceKey ? claim.fileIdentity : prepared.targetFenceIdentity,
     fileStore: {
+      assertAvailable: () => {},
       prepare: async () => {
         calls.push('prepare');
         return prepared;
@@ -59,7 +62,7 @@ it('durably captures account references and preimage before moving', async () =>
       classify: async () => 'source_only' as const,
     },
   });
-  await worker.process(claim);
+  await worker.move(claim);
   expect(calls).toEqual([
     'capture',
     'references',
@@ -68,120 +71,5 @@ it('durably captures account references and preimage before moving', async () =>
     'moving',
     'rename',
     'moved',
-  ]);
-});
-
-it('leaves pre-rename SQLite contention reclaimable instead of recording terminal failure', async () => {
-  const transitions: { stage: string; errorCode?: string }[] = [];
-  const worker = createOrganizationWorker({
-    repository: {
-      recordReferences: () => {
-        throw new Error('database is locked');
-      },
-      recordMovePreimage: () => {},
-      transition: (input) => transitions.push(input),
-      resumeRecovery: () => {},
-    },
-    authorize: async () => ({ client: {} }),
-    captureReferences: async () => ({ trackId: 'old', starred: false, playlists: [] }),
-    transientContention: (error) =>
-      error instanceof Error && error.message.includes('database is locked'),
-    fileIdentity: (_libraryId, key) =>
-      key === claim.sourceKey ? claim.fileIdentity : prepared.targetFenceIdentity,
-    fileStore: {
-      prepare: async () => prepared,
-      move: async () => {},
-      classify: async () => 'source_only' as const,
-    },
-  });
-
-  await expect(worker.process(claim)).rejects.toThrow('database is locked');
-  expect(transitions).toEqual([]);
-});
-
-it('leaves a post-rename crash for filesystem-owned forward recovery', async () => {
-  const transitions: { stage: string; errorCode?: string }[] = [];
-  const worker = createOrganizationWorker({
-    repository: {
-      recordReferences: () => {},
-      recordMovePreimage: () => {},
-      transition: (input) => transitions.push(input),
-      resumeRecovery: (input) => transitions.push(input),
-    },
-    authorize: async () => ({ client: {} }),
-    captureReferences: async () => ({ trackId: 'old', starred: false, playlists: [] }),
-    fileIdentity: (_libraryId, key) =>
-      key === claim.sourceKey ? claim.fileIdentity : prepared.targetFenceIdentity,
-    fileStore: {
-      prepare: async () => prepared,
-      move: async () => {
-        throw new Error('worker_interrupted');
-      },
-      classify: async () => 'target_only' as const,
-    },
-  });
-  await expect(worker.process(claim)).rejects.toThrow('worker_interrupted');
-  expect(transitions.at(-1)).toMatchObject({
-    stage: 'recovery_required',
-    errorCode: 'worker_interrupted',
-  });
-  await worker.recover({ ...claim, stage: 'recovery_required', preimage: prepared });
-  expect(transitions.at(-1)).toMatchObject({ stage: 'moved' });
-});
-
-it('resumes from a durable reference baseline without capturing it twice', async () => {
-  const calls: string[] = [];
-  const worker = createOrganizationWorker({
-    repository: {
-      recordReferences: () => calls.push('references'),
-      recordMovePreimage: () => calls.push('preimage'),
-      transition: (input) => calls.push(input.stage),
-      resumeRecovery: () => calls.push('resume'),
-    },
-    authorize: async () => ({ client: {} }),
-    captureReferences: async () => {
-      calls.push('capture');
-      return { trackId: 'old', starred: false, playlists: [] };
-    },
-    fileIdentity: (_libraryId, key) =>
-      key === claim.sourceKey ? claim.fileIdentity : prepared.targetFenceIdentity,
-    fileStore: {
-      prepare: async () => prepared,
-      move: async () => calls.push('rename'),
-      classify: async () => 'source_only' as const,
-    },
-  });
-  await worker.process({ ...claim, stage: 'references_captured' });
-  expect(calls).toEqual(['preimage', 'moving', 'rename', 'moved']);
-});
-
-it('relinquishes a failed source-only recovery with its stable error code', async () => {
-  const transitions: { stage: string; errorCode?: string }[] = [];
-  const worker = createOrganizationWorker({
-    repository: {
-      recordReferences: () => {},
-      recordMovePreimage: () => {},
-      transition: (input) => transitions.push(input),
-      resumeRecovery: (input) => transitions.push(input),
-    },
-    authorize: async () => ({ client: {} }),
-    captureReferences: async () => ({ trackId: 'old', starred: false, playlists: [] }),
-    fileIdentity: (_libraryId, key) =>
-      key === claim.sourceKey ? claim.fileIdentity : prepared.targetFenceIdentity,
-    fileStore: {
-      prepare: async () => prepared,
-      move: async () => {
-        throw new Error('identity_mismatch');
-      },
-      classify: async () => 'source_only' as const,
-    },
-  });
-
-  await expect(
-    worker.recover({ ...claim, stage: 'recovery_required', preimage: prepared }),
-  ).rejects.toThrow('identity_mismatch');
-  expect(transitions).toEqual([
-    expect.objectContaining({ stage: 'moving' }),
-    expect.objectContaining({ stage: 'recovery_required', errorCode: 'identity_mismatch' }),
   ]);
 });

@@ -6,19 +6,36 @@ import { createMediaLinkChanges } from './media-link-repository.js';
 import { validateExistingRelativeKey, validateRelativeKey } from '../imports/policy.js';
 import {
   advanceOrganizationState,
-  conflictOrganizationState,
+  claimOrganizationState,
   failOrganizationState,
+  organizationNotMoved,
+  organizationAbandoned,
+  organizationRestored,
   organizationStages,
   organizationPathDrivingFields,
+  organizationWorkFor,
+  organizationWorks,
   projectOrganizationState,
+  restoreOrganizationState,
+  withdrawOrganizationMove,
   type OrganizationRecoveryOwner,
   type OrganizationStage,
+  type OrganizationState,
+  type OrganizationWork,
 } from '../metadata/organization-state.js';
 import { decodeMetadataReferences, type MetadataReferences } from '../metadata/reference-check.js';
 import { transientSqliteContention } from './sqlite-contention.js';
 import { claimIsLive, metadataInProgress } from './library-file-occupancy.js';
 
 type Row = Record<string, SQLOutputValue>;
+const stateOf = (row: Row): OrganizationState => ({
+  stage: row.stage as OrganizationStage,
+  errorCode: row.error_code === undefined ? null : (row.error_code as string | null),
+  nextOwner: row.next_owner as OrganizationRecoveryOwner | null,
+});
+const firstRetryMs = 5_000;
+const longestRetryMs = 15 * 60_000;
+const longestWaitMs = 24 * 60 * 60_000;
 const hex = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const text = (value: unknown) => {
   if (typeof value !== 'string' || !value) throw new Error('Storage unavailable');
@@ -118,6 +135,21 @@ function decodeItem(row: Row) {
   };
 }
 
+/** Prepares the operations of a restored copy: every lease and grant of the original is void. */
+export function resetRestoredOrganizations(db: DatabaseSync): void {
+  db.prepare(
+    'UPDATE organization_attempts SET finished_at=started_at,error_code=? WHERE finished_at IS NULL',
+  ).run(organizationRestored);
+  const update = db.prepare(
+    'UPDATE organization_items SET encrypted_job_grant=NULL,grant_epoch=NULL,lease_owner=NULL,lease_expires_at=NULL,generation=generation+1,stage=?,error_code=?,next_owner=? WHERE id=?',
+  );
+  for (const row of db
+    .prepare('SELECT id,stage,error_code,next_owner FROM organization_items')
+    .all()) {
+    const state = restoreOrganizationState(stateOf(row));
+    update.run(state.stage, state.errorCode ?? null, state.nextOwner ?? null, text(row.id));
+  }
+}
 export function validateOrganizationStorage(db: DatabaseSync): void {
   for (const raw of db
     .prepare(
@@ -267,6 +299,63 @@ export function createOrganizationRepository(options: {
     )
       throw new Error('conflict');
     return row;
+  };
+  const endAttempt = (
+    claim: Pick<OrganizationClaim, 'itemId' | 'generation'>,
+    at: number,
+    errorCode: string | null,
+  ) =>
+    db
+      .prepare(
+        'UPDATE organization_attempts SET finished_at=?,error_code=? WHERE item_id=? AND generation=?',
+      )
+      .run(at, errorCode, claim.itemId, claim.generation);
+  const enter = (
+    claim: Pick<OrganizationClaim, 'itemId' | 'generation'>,
+    state: OrganizationState,
+    release: boolean,
+  ) => {
+    const at = now();
+    const finished = organizationWorkFor(state) === null;
+    db.prepare(
+      `UPDATE organization_items SET stage=?,error_code=?,next_owner=?,stage_changed_at=?${
+        release ? ',lease_owner=NULL,lease_expires_at=NULL' : ''
+      }${finished ? ',encrypted_job_grant=NULL,grant_epoch=NULL' : ''} WHERE id=?`,
+    ).run(state.stage, state.errorCode ?? null, state.nextOwner ?? null, at, claim.itemId);
+    if (release) endAttempt(claim, at, state.errorCode ?? null);
+    event(claim.itemId, 'stage_changed', {
+      stage: state.stage,
+      errorCode: state.errorCode ?? null,
+      nextOwner: state.nextOwner ?? null,
+    });
+    return decodeItem(rowFor(claim.itemId)!);
+  };
+  const acceptedAt = (itemId: string) =>
+    integer(
+      db
+        .prepare(
+          "SELECT max(created_at) AS at FROM organization_events WHERE item_id=? AND kind IN ('accepted','transient_requeued')",
+        )
+        .get(itemId)?.at,
+    );
+  /**
+   * When an operation may be tried again, from its failures since the last success. A retry the
+   * user asked for moves `stage_changed_at` past the last attempt and does not wait.
+   */
+  const nextAttemptAt = (row: Row): number => {
+    let failures = 0;
+    let last = 0;
+    for (const attempt of db
+      .prepare(
+        'SELECT finished_at,error_code FROM organization_attempts WHERE item_id=? AND finished_at IS NOT NULL AND error_code IS NOT ? ORDER BY generation DESC LIMIT 10',
+      )
+      .iterate(text(row.id), organizationRestored)) {
+      if (attempt.error_code === null) break;
+      last = Math.max(last, integer(attempt.finished_at));
+      failures += 1;
+    }
+    if (!failures || integer(row.stage_changed_at) > last) return 0;
+    return last + Math.min(longestRetryMs, firstRetryMs * 2 ** (failures - 1));
   };
   const readJob = (id: string, identityKey?: string) => {
     const job = db.prepare('SELECT * FROM organization_jobs WHERE id=?').get(id) as Row | undefined;
@@ -655,7 +744,7 @@ export function createOrganizationRepository(options: {
           throw new Error('conflict');
         const row = db
           .prepare(
-            'SELECT i.*,j.identity_key FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id WHERE i.id=?',
+            `SELECT i.*,j.identity_key,${organizationAbandoned} AS abandoned FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id WHERE i.id=?`,
           )
           .get(input.itemId) as Row | undefined;
         if (!row || row.identity_key !== input.identityKey) throw new Error('not_found');
@@ -685,7 +774,10 @@ export function createOrganizationRepository(options: {
             return readJob(text(row.job_id), input.identityKey)!;
           throw new Error('conflict');
         }
-        if (!['filesystem', 'gonic', 'references', 'verification'].includes(String(row.next_owner)))
+        if (
+          row.abandoned ||
+          !['filesystem', 'gonic', 'references', 'verification'].includes(String(row.next_owner))
+        )
           throw new Error('conflict');
         event(input.itemId, 'retry_requested', {
           operationIdHash: input.operationIdHash,
@@ -699,14 +791,15 @@ export function createOrganizationRepository(options: {
         return readJob(text(row.job_id), input.identityKey)!;
       });
     },
+    /**
+     * Takes over the next work that may run now, in the caller's order of preference. An operation
+     * that keeps failing waits longer each time, so it cannot keep the others from their turn.
+     */
     claimNext(input: {
       workerId: string;
       leaseDurationMs: number;
-      recoveryOnly?: boolean;
-      fileOnly?: boolean;
-      registrationOnly?: boolean;
-      referenceOnly?: boolean;
-    }) {
+      works?: readonly OrganizationWork[];
+    }): (OrganizationClaim & { work: OrganizationWork }) | null {
       return atomic(() => {
         if (
           !input.workerId ||
@@ -715,76 +808,57 @@ export function createOrganizationRepository(options: {
         )
           throw new Error('invalid_claim');
         const timestamp = now();
-        if (
-          [input.recoveryOnly, input.fileOnly, input.registrationOnly, input.referenceOnly].filter(
-            Boolean,
-          ).length > 1
-        )
-          throw new Error('invalid_claim');
-        const stages = input.recoveryOnly
-          ? "(stage='moving' OR (stage='recovery_required' AND next_owner='filesystem'))"
-          : input.fileOnly
-            ? "stage IN ('queued','validating','references_captured')"
-            : input.registrationOnly
-              ? "(stage IN ('moved','scanning') OR (stage='recovery_required' AND next_owner='gonic'))"
-              : input.referenceOnly
-                ? "(stage IN ('rebound','migrating_references','verifying') OR (stage='recovery_required' AND next_owner IN ('references','verification')))"
-                : "stage NOT IN ('succeeded','failed','conflict','recovery_required')";
-        const row = db
+        const waiting = db
           .prepare(
-            `SELECT * FROM organization_items WHERE ${stages} AND (lease_owner IS NULL OR lease_expires_at<=?) ORDER BY stage_changed_at,id LIMIT 1`,
+            `SELECT id,stage,next_owner,stage_changed_at FROM organization_items WHERE stage NOT IN ('succeeded','failed','conflict') AND NOT ${organizationAbandoned} AND (lease_owner IS NULL OR lease_expires_at<=?) ORDER BY stage_changed_at,id`,
           )
-          .get(timestamp) as Row | undefined;
-        if (!row) return null;
-        const stage =
-          row.stage === 'queued'
-            ? 'validating'
-            : input.recoveryOnly && row.stage === 'moving'
-              ? 'recovery_required'
-              : input.registrationOnly && row.stage === 'scanning'
-                ? 'recovery_required'
-                : input.referenceOnly &&
-                    ['migrating_references', 'verifying'].includes(String(row.stage))
-                  ? 'recovery_required'
-                  : String(row.stage);
-        const generation = integer(row.generation) + 1;
-        const leaseExpiresAt = timestamp + input.leaseDurationMs;
-        const interrupted =
-          (input.recoveryOnly && row.stage === 'moving') ||
-          (input.registrationOnly && row.stage === 'scanning') ||
-          (input.referenceOnly &&
-            ['migrating_references', 'verifying'].includes(String(row.stage)));
-        db.prepare(
-          'UPDATE organization_items SET stage=?,generation=?,lease_owner=?,lease_expires_at=?,stage_changed_at=?,error_code=CASE WHEN ? THEN ? ELSE error_code END,next_owner=CASE WHEN ? THEN ? ELSE next_owner END WHERE id=?',
-        ).run(
-          stage,
-          generation,
-          input.workerId,
-          leaseExpiresAt,
-          timestamp,
-          interrupted ? 1 : 0,
-          'worker_interrupted',
-          interrupted ? 1 : 0,
-          input.registrationOnly
-            ? 'gonic'
-            : input.referenceOnly
-              ? row.stage === 'verifying'
-                ? 'verification'
-                : 'references'
-              : 'filesystem',
-          text(row.id),
-        );
-        db.prepare(
-          'INSERT INTO organization_attempts(item_id,generation,owner,started_at) VALUES(?,?,?,?)',
-        ).run(text(row.id), generation, input.workerId, timestamp);
-        const claimed = decodeItem(rowFor(text(row.id))!);
-        const libraryId = text(
-          db.prepare('SELECT library_id FROM organization_jobs WHERE id=?').get(claimed.jobId)
-            ?.library_id,
-        );
-        return { ...claimed, libraryId, workerId: input.workerId } as OrganizationClaim;
+          .all(timestamp) as Row[];
+        for (const work of input.works ?? organizationWorks) {
+          const row = waiting.find(
+            (candidate) =>
+              organizationWorkFor(stateOf(candidate)) === work &&
+              nextAttemptAt(candidate) <= timestamp,
+          );
+          if (!row) continue;
+          const itemId = text(row.id);
+          const state = claimOrganizationState(stateOf(row));
+          db.prepare(
+            'UPDATE organization_items SET stage=?,generation=generation+1,lease_owner=?,lease_expires_at=?,stage_changed_at=?,error_code=coalesce(?,error_code),next_owner=coalesce(?,next_owner) WHERE id=?',
+          ).run(
+            state.stage,
+            input.workerId,
+            timestamp + input.leaseDurationMs,
+            timestamp,
+            state.errorCode ?? null,
+            state.nextOwner ?? null,
+            itemId,
+          );
+          const claimed = decodeItem(rowFor(itemId)!);
+          db.prepare(
+            'INSERT INTO organization_attempts(item_id,generation,owner,started_at) VALUES(?,?,?,?)',
+          ).run(itemId, claimed.generation, input.workerId, timestamp);
+          const libraryId = text(
+            db.prepare('SELECT library_id FROM organization_jobs WHERE id=?').get(claimed.jobId)
+              ?.library_id,
+          );
+          return { ...claimed, libraryId, workerId: input.workerId, work };
+        }
+        return null;
       });
     },
+    renew(
+      input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'>,
+      leaseDurationMs: number,
+    ) {
+      atomic(() => {
+        owned(input);
+        db.prepare('UPDATE organization_items SET lease_expires_at=? WHERE id=?').run(
+          now() + leaseDurationMs,
+          input.itemId,
+        );
+      });
+    },
+    /** Every attempt before the move records them again: their owner may change them meanwhile. */
     recordReferences(
       input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
         baseline: unknown;
@@ -793,9 +867,11 @@ export function createOrganizationRepository(options: {
       return atomic(() => {
         const row = owned(input);
         const baseline = JSON.stringify(decodeMetadataReferences(input.baseline));
-        if (row.stage !== 'validating' || Buffer.byteLength(baseline) > 1024 * 1024)
-          throw new Error('conflict');
-        const state = advanceOrganizationState({ stage: 'validating' }, 'references_captured');
+        if (Buffer.byteLength(baseline) > 1024 * 1024) throw new Error('conflict');
+        const state =
+          row.stage === 'references_captured'
+            ? stateOf(row)
+            : advanceOrganizationState(stateOf(row), 'references_captured');
         db.prepare(
           'UPDATE organization_items SET baseline_json=?,stage=?,stage_changed_at=? WHERE id=?',
         ).run(baseline, state.stage, now(), input.itemId);
@@ -860,59 +936,51 @@ export function createOrganizationRepository(options: {
         });
       });
     },
+    /** One step forward. A stage that hands over to other work also gives up the lease. */
     transition(
       input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
         stage: OrganizationStage;
-        errorCode?: string;
         newTrackId?: string | null;
       },
     ) {
       return atomic(() => {
         const row = owned(input);
         if (input.stage === 'succeeded') throw new Error('invalid_transition');
-        const current = { stage: row.stage as OrganizationStage };
-        const state =
-          input.stage === 'recovery_required' && current.stage === 'recovery_required'
-            ? {
-                stage: 'recovery_required' as const,
-                errorCode: input.errorCode ?? 'worker_interrupted',
-                nextOwner: String(row.next_owner) as OrganizationRecoveryOwner,
-              }
-            : input.stage === 'conflict'
-              ? conflictOrganizationState(current, input.errorCode ?? 'destination_conflict')
-              : input.stage === 'failed' || input.stage === 'recovery_required'
-                ? failOrganizationState(current, input.errorCode ?? 'worker_interrupted')
-                : advanceOrganizationState(current, input.stage);
-        if (state.stage !== input.stage) throw new Error('invalid_transition');
-        const terminal = ['succeeded', 'failed', 'conflict'].includes(state.stage);
-        const relinquish =
-          terminal ||
-          state.stage === 'moved' ||
-          state.stage === 'rebound' ||
-          state.stage === 'recovery_required';
-        db.prepare(
-          'UPDATE organization_items SET stage=$stage,new_track_id=COALESCE($new_track_id,new_track_id),error_code=$error_code,next_owner=$next_owner,stage_changed_at=$changed_at,lease_owner=$lease_owner,lease_expires_at=$lease_expires_at,encrypted_job_grant=CASE WHEN $terminal THEN NULL ELSE encrypted_job_grant END,grant_epoch=CASE WHEN $terminal THEN NULL ELSE grant_epoch END WHERE id=$id',
-        ).run({
-          $stage: state.stage,
-          $new_track_id: input.newTrackId ?? null,
-          $error_code: state.errorCode ?? null,
-          $next_owner: state.nextOwner ?? null,
-          $changed_at: now(),
-          $lease_owner: relinquish ? null : input.workerId,
-          $lease_expires_at: relinquish ? null : Number(row.lease_expires_at),
-          $terminal: terminal ? 1 : 0,
-          $id: input.itemId,
-        });
-        if (relinquish)
+        const state = advanceOrganizationState(stateOf(row), input.stage);
+        if (input.newTrackId)
+          db.prepare('UPDATE organization_items SET new_track_id=? WHERE id=?').run(
+            input.newTrackId,
+            input.itemId,
+          );
+        return enter(input, state, state.stage === 'moved' || state.stage === 'rebound');
+      });
+    },
+    /**
+     * Ends this attempt. After the move, recovery takes over. Before it the operation ends too,
+     * unless the attempt learned nothing: then it keeps its stage and is tried again for a day.
+     */
+    fail(
+      input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
+        errorCode: string;
+        wait?: boolean;
+      },
+    ) {
+      return atomic(() => {
+        const row = owned(input);
+        const state = stateOf(row);
+        const at = now();
+        if (
+          input.wait &&
+          organizationNotMoved(state.stage) &&
+          at - acceptedAt(input.itemId) < longestWaitMs
+        ) {
           db.prepare(
-            'UPDATE organization_attempts SET finished_at=?,error_code=? WHERE item_id=? AND generation=?',
-          ).run(now(), state.errorCode ?? null, input.itemId, input.generation);
-        event(input.itemId, 'stage_changed', {
-          stage: state.stage,
-          errorCode: state.errorCode ?? null,
-          nextOwner: state.nextOwner ?? null,
-        });
-        return decodeItem(rowFor(input.itemId)!);
+            'UPDATE organization_items SET lease_owner=NULL,lease_expires_at=NULL WHERE id=?',
+          ).run(input.itemId);
+          endAttempt(input, at, input.errorCode);
+          return decodeItem(rowFor(input.itemId)!);
+        }
+        return enter(input, failOrganizationState(state, input.errorCode), true);
       });
     },
     completeVerifiedReferences(
@@ -1450,9 +1518,13 @@ export function createOrganizationRepository(options: {
         return decodeItem(rowFor(input.itemId)!);
       });
     },
+    /** Takes a stored move back to the stage before it, after the file was found untouched. */
+    withdrawMove(input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'>) {
+      return atomic(() => enter(input, withdrawOrganizationMove(stateOf(owned(input))), false));
+    },
     resumeRecovery(
       input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
-        stage: 'moving' | 'moved' | 'scanning' | 'migrating_references';
+        stage: 'moved' | 'scanning' | 'migrating_references';
       },
     ) {
       return atomic(() => {

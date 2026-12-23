@@ -1,18 +1,15 @@
-import { randomUUID } from 'node:crypto';
 import type { MetadataTagSnapshot } from './helper-client.js';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { OrganizationClaim } from '../storage/organization-repository.js';
 import type { SubsonicClient } from '../subsonic/client.js';
-import { createExactPathLookup, ExactPathFailure } from '../subsonic/exact-path-lookup.js';
-import { createScanCoordinator } from '../subsonic/scan-coordinator.js';
+import { createLibraryVisibility, type FindSong } from '../subsonic/library-visibility.js';
 import { sanitizeMediaName } from '../imports/file-keys.js';
 import { curationSnapshot } from '../curation/reconciliation.js';
 
 interface RegistrationRepositoryPort {
   transition(
     input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
-      stage: 'scanning' | 'recovery_required';
-      errorCode?: string;
+      stage: 'scanning';
     },
   ): unknown;
   resumeRecovery(
@@ -71,7 +68,7 @@ export function createOrganizationRegistration(options: {
   timeoutMs: number;
   pollMs: number;
   retryMs: number;
-  wait(ms: number, signal: AbortSignal): Promise<void>;
+  wait?: (ms: number, signal: AbortSignal) => Promise<void>;
   scanClient: Pick<
     SubsonicClient,
     'getScanStatus' | 'startScan' | 'indexes' | 'registrationDirectory' | 'recentSong'
@@ -87,72 +84,27 @@ export function createOrganizationRegistration(options: {
   revision(libraryId: string, key: string, digest: string): string;
   reconcile(trackRef: string, snapshot: MetadataTagSnapshot, revision: string): unknown;
 }) {
-  const coordinator = createScanCoordinator(options);
+  const visibility = createLibraryVisibility(options);
   const fence = (claim: OrganizationClaim) => ({
     itemId: claim.itemId,
     workerId: claim.workerId,
     generation: claim.generation,
   });
   return {
+    /** A scan is possible now. Without one a moved file cannot become visible. */
+    available: visibility.available,
     async process(claim: OrganizationClaim, external?: AbortSignal) {
-      if (!['moved', 'recovery_required'].includes(claim.stage))
-        throw new Error('invalid_transition');
       const recovering = claim.stage === 'recovery_required';
-      if (claim.stage === 'recovery_required')
-        options.repository.resumeRecovery({ ...fence(claim), stage: 'scanning' });
+      if (!recovering && claim.stage !== 'moved') throw new Error('invalid_transition');
+      if (recovering) options.repository.resumeRecovery({ ...fence(claim), stage: 'scanning' });
       else options.repository.transition({ ...fence(claim), stage: 'scanning' });
-      const owner = randomUUID();
-      let acquired = false;
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      external?.addEventListener('abort', abort, { once: true });
-      if (external?.aborted) abort();
-      const timer = setTimeout(abort, options.timeoutMs);
-      const signal = controller.signal;
-      const deadline = options.clock() + options.timeoutMs;
-      const alive = () => {
-        signal.throwIfAborted();
-        if (options.clock() >= deadline) throw new Error('registration_timeout');
-      };
-      const owned = () => {
-        alive();
-        if (!coordinator.owns(owner)) throw new Error('registration_timeout');
-      };
-      try {
-        const library = options.libraries.find((entry) => entry.id === claim.libraryId);
-        if (!library) throw new Error('registration_path');
-        const visibleTrack = () =>
-          createExactPathLookup(options.scanClient, {
-            signal,
-            assertOwned: acquired ? owned : alive,
-          })(library, claim.targetKey);
-        let newTrackId: string | undefined;
-        if (recovering) {
-          try {
-            newTrackId = await visibleTrack();
-          } catch (error) {
-            if (!(error instanceof ExactPathFailure && error.code === 'registration_pending'))
-              throw error;
-          }
-        }
-        if (!newTrackId) {
-          acquired = coordinator.acquire(owner);
-          if (!acquired) throw new Error('registration_pending');
-          if (!(await options.scanClient.getScanStatus({ signal })).scanning) {
-            owned();
-            await options.scanClient.startScan({ signal });
-          }
-          while (true) {
-            owned();
-            if (!(await options.scanClient.getScanStatus({ signal })).scanning) break;
-            await options.wait(
-              Math.min(options.pollMs, Math.max(1, deadline - options.clock())),
-              signal,
-            );
-          }
-          owned();
-          newTrackId = await visibleTrack();
-        }
+      const library = options.libraries.find((entry) => entry.id === claim.libraryId);
+      if (!library) throw new Error('registration_path');
+      const turn = visibility.turn({ expired: 'registration_timeout', signal: external });
+      const { signal } = turn;
+      const register = async (find: FindSong) => {
+        const newTrackId = await find(library, claim.targetKey);
+        if (newTrackId === undefined) return false;
         const current = await options.scanClient.recentSong(newTrackId, { signal });
         if (
           current.song.id !== newTrackId ||
@@ -168,8 +120,7 @@ export function createOrganizationRegistration(options: {
           inspected.snapshot,
           claim.targetKey,
         );
-        if (acquired) owned();
-        else alive();
+        turn.assertOwned();
         const targetFileIdentity = options.fileIdentity(claim.libraryId, claim.targetKey);
         const revision = options.revision(
           claim.libraryId,
@@ -183,19 +134,18 @@ export function createOrganizationRegistration(options: {
         });
         if (rebound.trackRef) options.reconcile(rebound.trackRef, inspected.snapshot, revision);
         options.repository.completeRegistration({ ...fence(claim), newTrackId });
-        if (acquired) coordinator.release(owner, false);
+        return true;
+      };
+      try {
+        // An earlier attempt may have scanned already.
+        if (!recovering || !(await turn.look(register))) {
+          if (!turn.acquire()) throw new Error('registration_pending');
+          await turn.scanUntil(register);
+        }
+        turn.release(false);
       } catch (cause) {
-        if (acquired && coordinator.owns(owner)) coordinator.release(owner, true);
-        const code = cause instanceof Error ? cause.message : 'registration_upstream';
-        options.repository.transition({
-          ...fence(claim),
-          stage: 'recovery_required',
-          errorCode: code,
-        });
+        turn.release(true);
         throw cause;
-      } finally {
-        clearTimeout(timer);
-        external?.removeEventListener('abort', abort);
       }
     },
   };

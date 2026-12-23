@@ -64,14 +64,27 @@ queued → validating → references_captured → moving → moved → scanning 
        → migrating_references → verifying → succeeded
 ```
 
-A failure before `moving` is terminal `failed` (or `conflict`). At or after the rename boundary it
-is `recovery_required`, with a specific `filesystem`, `gonic`, `references`, or `verification`
-owner. The repository uses a generation plus expiring owner lease, so an expired process cannot
-commit a later checkpoint.
+`organization-state.ts` holds one table with the next stage, the kind of work, and the recovery owner
+of every stage. The claim query, failures, and offline restore all read it. `organization-run.ts` takes
+one step per scheduler turn: it claims the next work that is due, keeps its lease alive, and records a
+failure. The steps only throw. The order is recover, register, references, then new moves.
 
-SQLite writer contention before the rename boundary is not a semantic operation failure. The
-worker leaves the current pre-rename stage and lease generation reclaimable instead of writing a
-terminal `failed` result. For jobs created by an older worker that already recorded one of the
+An error that says something about the file or its owner ends the operation as `failed` (or
+`conflict`) before `moving`. At or after the rename boundary it is `recovery_required`, with a specific
+`filesystem`, `gonic`, `references`, or `verification` owner. The repository uses a generation plus
+expiring owner lease, so an expired process cannot commit a later checkpoint.
+
+A failed attempt is repeated after 5 seconds, and the wait doubles up to 15 minutes until a step
+succeeds. The wait is derived from `organization_attempts`, so one operation that cannot be recovered
+does not keep the others from their turn. A retry requested through the API does not wait.
+Registration is not claimed while another scan or its cooldown runs, and that is not an attempt.
+
+Before `moving`, an error that says nothing about the file keeps the stage and is tried again in the
+same way: gonic is unreachable, times out, or answers with 5xx; SQLite is locked; the file is busy
+or under review; the file helper gives no answer; or the worker stops. One day after the operation was accepted, such an
+error ends it like any other.
+
+For jobs created by an older worker that already recorded one of the
 recognized SQLite contention messages as `failed`, an exact submit replay may requeue only the same
 job and item after current PAT, file, metadata revision, evidence, immutable intent, and absence of
 a successor are all revalidated. The replay reseals the accepted grant and resumes from
@@ -83,6 +96,11 @@ automation credential epoch and immutable organization intent. Revoking the PAT 
 does not erase an already accepted forward-recovery grant. Normal terminal completion clears it.
 Offline restore invalidates all PATs and accepted grants, closes unfinished attempts, clears leases,
 requeues work known to be before rename, and marks any possibly moved work `recovery_required`.
+Work on a file that has moved needs no grant until its references. A move that has not happened
+ends as `failed` with `permission_changed`. Moving references needs the grant, so such an operation stays at
+`recovery_required` with `permission_changed`: it is not tried again, a retry request is a conflict,
+and it no longer blocks file deletion. Its favorites and playlists have to be checked by hand.
+Invalidating the authorization policy clears the grants too and has the same effect.
 
 Backups validate organization rows and encrypted grants. A metadata backup refuses the ambiguous
 `moving` stage; otherwise it snapshots the source key before move and target key after move. No
@@ -93,13 +111,18 @@ media bytes, cover bytes, lyrics text, passwords, or raw tokens enter the manage
 The metadata worker gives organization filesystem work one bounded turn per scheduler cycle.
 Before rename it revalidates the accepted operator grant, current gonic user/library access, and
 the source-derived account boundary for both the immutable source and target keys,
-captures that account's star and playlist baseline, and durably records a v24 move preimage. A
-crash after baseline capture resumes from `references_captured` without recapturing a possibly
-changed post-move view.
+captures that account's star and playlist baseline, and durably records a v24 move preimage. Every
+attempt before `moving` captures the baseline again, because the owner may change favorites and
+playlists while the move waits. Once the file has moved, the stored baseline is final. The file must also
+still have the accepted metadata revision, from which the target path was planned; otherwise the
+operation ends with `revision_conflict`.
 
 Source and target file identities share the OS media-fence namespace used by import, metadata,
 and curation. They are acquired in sorted order and the database publication state is checked
-while held. The Python helper prepares and pins a real target-parent identity, performs only a
+while held. The worker also checks it before it records `moving`: a deletion that already reserved the
+file finishes first, and that deletion does not wait for a move that has not started.
+Recovery that finds the source untouched returns to `references_captured` and starts the move over. The move helper must therefore not outlive its worker; in the shipped container
+both end together. The Python helper prepares and pins a real target-parent identity, performs only a
 same-filesystem atomic rename, fsyncs the parents, and proves the source disappeared while file
 and audio identities were preserved.
 
@@ -112,7 +135,8 @@ an identity mismatch never trigger an automatic reverse or overwrite.
 
 After `moved`, the worker uses the shared scan lease and exact target-path lookup. It accepts both a
 retained old opaque ID and a newly issued ID, but only after source absence, one exact candidate,
-matching audio identity, and matching standard gonic/ID3 projection are proven. The stable
+matching audio identity, and matching standard gonic/ID3 projection are proven. A target that gonic
+does not show yet is looked up again until the time limit. The stable
 MediaLink ID is updated in place; historical metadata rows keep `original_track_id` while their
 `current_track_id` follows the rebound song and restore reads the MediaLink's current target key.
 

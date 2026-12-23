@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceOrganizationState,
-  conflictOrganizationState,
+  claimOrganizationState,
   failOrganizationState,
   organizationPathDrivingFields,
   organizationStages,
+  organizationWorkFor,
+  restoreOrganizationState,
   type OrganizationState,
 } from '../src/metadata/organization-state.js';
 
@@ -49,12 +51,12 @@ describe('organization state machine', () => {
       errorCode: 'reference_conflict',
       nextOwner: 'references',
     });
-    expect(conflictOrganizationState({ stage: 'validating' }, 'destination_conflict')).toEqual({
+    expect(failOrganizationState({ stage: 'validating' }, 'destination_conflict')).toEqual({
       stage: 'conflict',
       errorCode: 'destination_conflict',
       nextOwner: null,
     });
-    expect(conflictOrganizationState({ stage: 'moved' }, 'identity_mismatch')).toMatchObject({
+    expect(failOrganizationState({ stage: 'moved' }, 'destination_conflict')).toMatchObject({
       stage: 'recovery_required',
       nextOwner: 'filesystem',
     });
@@ -70,5 +72,41 @@ describe('organization state machine', () => {
       ['succeeded', 'recovery_required'],
     ] as const)
       expect(() => advanceOrganizationState({ stage: from }, to)).toThrow('invalid_transition');
+  });
+
+  /** Stage, work and recovery owner agree for every stage, including one left by a dead worker. */
+  it.each([
+    ['queued', 'move', { stage: 'validating' }],
+    ['validating', 'move', { stage: 'validating' }],
+    ['references_captured', 'move', { stage: 'references_captured' }],
+    ['moving', 'recover', { stage: 'recovery_required', nextOwner: 'filesystem' }],
+    ['moved', 'register', { stage: 'moved' }],
+    ['scanning', 'register', { stage: 'recovery_required', nextOwner: 'gonic' }],
+    ['rebound', 'references', { stage: 'rebound' }],
+    ['migrating_references', 'references', { stage: 'recovery_required', nextOwner: 'references' }],
+    ['verifying', 'references', { stage: 'recovery_required', nextOwner: 'verification' }],
+  ] as const)('should hand %s to %s', (stage, work, claimed) => {
+    expect(organizationWorkFor({ stage })).toBe(work);
+    const next = claimOrganizationState({ stage });
+    expect(next).toMatchObject(claimed);
+    expect(organizationWorkFor(next)).toBe(work);
+  });
+
+  it('should have no work for a finished operation', () => {
+    for (const stage of ['succeeded', 'failed', 'conflict'] as const) {
+      expect(organizationWorkFor({ stage })).toBeNull();
+      expect(() => failOrganizationState({ stage }, 'any')).toThrow('invalid_transition');
+    }
+  });
+
+  it.each([
+    ['queued', { stage: 'queued' }],
+    ['references_captured', { stage: 'queued' }],
+    ['moved', { stage: 'recovery_required', nextOwner: 'filesystem' }],
+    ['rebound', { stage: 'recovery_required', nextOwner: 'references' }],
+    ['verifying', { stage: 'recovery_required', nextOwner: 'verification' }],
+    ['succeeded', { stage: 'succeeded' }],
+  ] as const)('should restore %s where work can start again', (stage, restored) => {
+    expect(restoreOrganizationState({ stage })).toMatchObject(restored);
   });
 });

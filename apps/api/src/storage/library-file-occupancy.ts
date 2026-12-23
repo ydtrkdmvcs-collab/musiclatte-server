@@ -1,5 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { MetadataStage } from '@musiclatte/contracts';
+import {
+  organizationAbandoned,
+  organizationNotMoved,
+  organizationStages,
+  type OrganizationStage,
+} from '../metadata/organization-state.js';
 import { isOrganizationAlbumProjectionPending } from '../metadata/organization-album-projection.js';
 
 /** Unfinished metadata work, for queries that join `metadata_items` under the given alias. */
@@ -15,6 +21,17 @@ export const metadataOccupiesFile = (alias: string) =>
   `(${metadataInProgress(alias)} OR ${metadataUncertain(alias)})`;
 export const metadataUncertain = (alias: string) =>
   `(${alias}.stage='recovery_required' AND ${alias}.file_saved_at IS NULL)`;
+
+const quoted = (stages: readonly OrganizationStage[]) =>
+  stages.map((stage) => `'${stage}'`).join(',');
+const organizationHoldsFile = (onlyStarted: boolean) =>
+  `stage NOT IN (${quoted(
+    organizationStages.filter(
+      (stage) =>
+        ['succeeded', 'failed', 'conflict'].includes(stage) ||
+        (onlyStarted && organizationNotMoved(stage)),
+    ),
+  )}) AND NOT ${organizationAbandoned}`;
 
 /** A curation claim that still holds its files. Bind the current time where `now` appears. */
 export const claimIsLive = (alias: string, now = '?') =>
@@ -120,12 +137,20 @@ export function createLibraryFileOccupancy(db: DatabaseSync, clock: () => number
         options.allowOrganizationAlbumProjection ?? false,
       );
     },
-    /** Stricter than `assertAvailable`: deletion also waits for moves, imports and unverified bytes. */
-    assertDeletable(fileIdentity: string, libraryId: string, relativeFileKey: string) {
+    /**
+     * Stricter than `assertAvailable`: deletion also waits for moves, imports and unverified bytes.
+     * Once it has `reserved` the file, a move that has not started waits for the deletion instead.
+     */
+    assertDeletable(
+      fileIdentity: string,
+      libraryId: string,
+      relativeFileKey: string,
+      { reserved = false }: { reserved?: boolean } = {},
+    ) {
       if (
         publishing(fileIdentity) ||
         exists(
-          "SELECT 1 FROM organization_items WHERE (source_key=? OR target_key=?) AND stage NOT IN ('failed','succeeded','conflict')",
+          `SELECT 1 FROM organization_items WHERE (source_key=? OR target_key=?) AND ${organizationHoldsFile(reserved)}`,
           relativeFileKey,
           relativeFileKey,
         ) ||

@@ -144,6 +144,7 @@ const reflectionScenarios = [
   'unrelated-cover-failure',
   'account-failure',
   'lease-during-snapshot',
+  'briefly-ambiguous',
 ];
 /** Refresh is fenced by file revision and scan ownership; failed refresh cannot succeed. */
 it.each(reflectionScenarios)(
@@ -243,6 +244,10 @@ it.each(reflectionScenarios)(
               path: 'channel/source.mp3',
               name: 'source.mp3',
             },
+            // Gonic can show a file twice for a moment.
+            ...(scenario === 'briefly-ambiguous' && now < 1030
+              ? [{ id: 'twin', isDir: false, path: 'channel/source.mp3', name: 'source.mp3' }]
+              : []),
           ],
         }),
         getSong: async () => ({
@@ -295,6 +300,7 @@ it.each(reflectionScenarios)(
       expect(item.stage).toBe(
         scenario === 'verified' ||
           scenario === 'mixed' ||
+          scenario === 'briefly-ambiguous' ||
           scenario === 'refreshed-cover' ||
           scenario === 'unrelated-cover-failure'
           ? 'succeeded'

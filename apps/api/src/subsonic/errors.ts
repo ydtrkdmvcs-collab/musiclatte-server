@@ -12,6 +12,14 @@ export class SubsonicError extends Error {
     this.name = 'SubsonicError';
   }
 }
+/** Gonic gave no answer, so nothing is known about what was asked. Every other error is an answer. */
+export function isUpstreamOutage(error: unknown): boolean {
+  return (
+    error instanceof SubsonicError &&
+    (['network', 'timeout', 'cancelled'].includes(error.kind) ||
+      (error.kind === 'http_error' && (error.httpStatus ?? 0) >= 500))
+  );
+}
 export function standardError(code: number): SubsonicError {
   const kinds: Partial<Record<number, SubsonicErrorKind>> = {
     10: 'invalid_request',

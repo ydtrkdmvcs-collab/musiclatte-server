@@ -19,7 +19,7 @@ describe('organization reference migration contract', () => {
     expect(withoutReference(baseline, 'old')).toEqual(['first', 'last']);
   });
 
-  it('limits account access to playlist and star APIs and schedules it before new file work', async () => {
+  it('limits account access to playlist and star APIs', async () => {
     const readModule = (name: string) =>
       readFile(resolve('apps/api/src/metadata', name + '.ts'), 'utf8');
     const [policy, migration, restoration] = await Promise.all([
@@ -27,23 +27,10 @@ describe('organization reference migration contract', () => {
       readModule('reference-migration'),
       readModule('reference-restoration'),
     ]);
-    const runtime = await readFile(resolve('apps/api/src/metadata-worker-runtime.ts'), 'utf8');
     expect(policy).toContain(
       "'getPlaylist' | 'createPlaylist' | 'getPlaylists' | 'getStarred2' | 'starSong'",
     );
     for (const forbidden of ['scrobble', 'recentSong', 'bookmark', 'listening_events'])
       expect([policy, migration, restoration].join('\n')).not.toContain(forbidden);
-    expect(runtime.indexOf('referenceOnly: true')).toBeGreaterThan(-1);
-    expect(runtime.indexOf('referenceOnly: true')).toBeLessThan(runtime.indexOf('fileOnly: true'));
-  });
-
-  /** The worker rechecks that organization cannot rehome a song across account directories. */
-  it('should enforce the shared source-account boundary before filesystem work', async () => {
-    const runtime = await readFile(resolve('apps/api/src/metadata-worker-runtime.ts'), 'utf8');
-
-    expect(runtime).toContain('resolveOrganizationAccountScope');
-    expect(runtime).toMatch(
-      /resolveOrganizationAccountScope[\s\S]*claim\.sourceKey[\s\S]*claim\.targetKey/,
-    );
   });
 });

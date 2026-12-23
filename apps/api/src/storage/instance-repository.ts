@@ -47,6 +47,7 @@ export function createInstanceRepository(database: ManagementDatabase, keyId: st
         db.exec(
           'UPDATE metadata_items SET encrypted_job_grant=NULL WHERE actor_token_id IS NOT NULL',
         );
+        db.exec('UPDATE organization_items SET encrypted_job_grant=NULL,grant_epoch=NULL');
         return get();
       });
     },

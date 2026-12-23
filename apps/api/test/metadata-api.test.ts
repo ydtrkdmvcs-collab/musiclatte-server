@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createAcceptedWorkAccess } from '../src/metadata/accepted-work-access.js';
 import { createLibraryFileDeletionWorker } from '../src/metadata/library-file-deletion-worker.js';
 import { createMetadataFileAccess } from '../src/metadata/file-access.js';
 import { createSubsonicClient } from '../src/subsonic/client.js';
@@ -174,7 +175,17 @@ describe('metadata API', () => {
         clock: () => at,
         policy: c.metadata.policy,
         scanClient: clientFor(actor)!,
-        account: clientFor,
+        authorize: createAcceptedWorkAccess({
+          database: c.storage.db,
+          policy: c.metadata.policy,
+          sessions: c.options.sessions,
+          grants: {} as never,
+          connect: (proof) =>
+            createSubsonicClient({ upstream: c.options.upstream, timeoutMs: 1000, proof }),
+          identityKey: () => '',
+          fileIdentity: () => '',
+          signal: new AbortController().signal,
+        }).deletion,
         fileAccess: {
           ...fileAccess,
           async deleteFile(...args: Parameters<typeof fileAccess.deleteFile>) {
@@ -915,6 +926,32 @@ describe('metadata API', () => {
         })
       ).statusCode,
     ).toBe(422);
+  });
+  /** The client keeps its operation id, so a retry after the upload expired has to upload again. */
+  it('should store an expired cover again for the same operation', async () => {
+    const c = await makeSUT();
+    const upload = () =>
+      c.app.inject({
+        method: 'POST',
+        url: '/api/v1/metadata-covers',
+        headers: {
+          ...c.headers,
+          'content-type': 'image/png',
+          'x-operation-id': operationId(5),
+          'x-metadata-library-id': 'music',
+        },
+        payload: readFileSync(join(c.root, 'new.png')),
+      });
+    const expired = await upload();
+    expect(expired.statusCode).toBe(201);
+    c.storage.db.connection.exec('UPDATE metadata_cover_uploads SET expires_at=created_at');
+    const again = await upload();
+    expect(again.statusCode).toBe(201);
+    expect(again.json().uploadId).not.toBe(expired.json().uploadId);
+    expect((await c.get(again.json().previewUrl)).rawPayload).toEqual(
+      readFileSync(join(c.root, 'new.png')),
+    );
+    expect(readdirSync(c.metadata.uploadRoot)).toHaveLength(1);
   });
   /** Current tags and read permissions remain usable when writes are disabled. */
   it('should read actual tags for a non-editor and reject mutation before creating a job', async () => {

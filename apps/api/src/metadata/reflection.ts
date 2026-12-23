@@ -44,15 +44,13 @@ export function compareMetadataProjection(
   };
 }
 
-import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { createMetadataRepository, MetadataClaim } from '../storage/metadata-repository.js';
 import type { MetadataWork } from './worker.js';
 import type { SubsonicClient } from '../subsonic/client.js';
-import { createScanCoordinator } from '../subsonic/scan-coordinator.js';
-import { createExactPathLookup, ExactPathFailure } from '../subsonic/exact-path-lookup.js';
+import { createLibraryVisibility } from '../subsonic/library-visibility.js';
+import { ExactPathFailure } from '../subsonic/exact-path-lookup.js';
 import { captureMetadataReferences, compareMetadataReferences } from './reference-check.js';
 export interface MetadataReflectorOptions {
   database: ManagementDatabase;
@@ -99,14 +97,15 @@ export function createMetadataReflector(options: MetadataReflectorOptions) {
       throw new Error('invalid_metadata_config');
   if (pollMs > timeoutMs) throw new Error('invalid_metadata_config');
   const repo = options.repository;
-  const coordinator = createScanCoordinator({
+  const visibility = createLibraryVisibility({
     database: options.database,
+    scanClient: options.scanClient,
     clock: options.clock,
     timeoutMs,
+    pollMs,
     retryMs,
+    wait: options.wait,
   });
-  const wait =
-    options.wait ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }));
   async function reflect(
     claim: MetadataClaim,
     work: MetadataWork,
@@ -115,25 +114,17 @@ export function createMetadataReflector(options: MetadataReflectorOptions) {
     repo.assertClaim(claim);
     if (work.stage === 'file_saved') repo.transition({ ...claim, stage: 'reflecting' });
     else if (work.stage !== 'reflecting') throw new Error('conflict');
-    const owner = randomUUID();
-    if (!coordinator.acquire(owner)) {
+    const turn = visibility.turn({
+      expired: 'reflection_unavailable',
+      signal: external,
+      assertClaim: () => repo.assertClaim(claim),
+    });
+    if (!turn.acquire()) {
       repo.deferReflection(claim, retryMs);
       return;
     }
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    external?.addEventListener('abort', abort, { once: true });
-    if (external?.aborted) abort();
-    const timer = setTimeout(abort, timeoutMs);
-    const signal = controller.signal;
-    const deadline = options.clock() + timeoutMs;
+    const { signal, assertOwned: owned } = turn;
     let retry = true;
-    const owned = () => {
-      signal.throwIfAborted();
-      repo.assertClaim(claim);
-      if (options.clock() >= deadline || !coordinator.owns(owner))
-        throw new Error('reflection_unavailable');
-    };
     const relatedIds = {
       trackIds: [work.trackId],
       albumIds: [] as string[],
@@ -177,84 +168,72 @@ export function createMetadataReflector(options: MetadataReflectorOptions) {
       const library = options.libraries.find((value) => value.id === work.libraryId);
       if (!library) throw new Error('reflection_unavailable');
       phase = 'scan';
-      if (!(await options.scanClient.getScanStatus({ signal })).scanning) {
-        owned();
-        await options.scanClient.startScan({ signal });
-      }
-      for (let round = 0; round <= Math.ceil(timeoutMs / pollMs); round++) {
-        owned();
-        if (!(await options.scanClient.getScanStatus({ signal })).scanning) {
-          try {
-            phase = 'lookup';
-            const lookup = createExactPathLookup(options.scanClient, {
-              signal,
-              assertOwned: owned,
-            });
-            const id = await lookup(library, work.key);
-            if (id !== work.trackId) {
-              recordReferenceConflict('track_id_changed');
-              return;
-            }
-            phase = 'song';
-            const song = await client.getSong(id, { signal });
-            phase = 'references';
-            const afterReferences = await captureMetadataReferences(client, id, signal);
-            owned();
-            if (!compareMetadataReferences(references, afterReferences)) {
-              recordReferenceConflict('account_references_changed');
-              return;
-            }
-            if (song.albumId) relatedIds.albumIds.push(song.albumId);
-            if (song.artistId) relatedIds.artistIds.push(song.artistId);
-            if (song.coverArt) relatedIds.coverIds.push(song.coverArt);
-            owned();
-            phase = 'file_snapshot';
-            const preRefreshDigest = (await options.fileSnapshot(work)).fullDigest;
-            if (preRefreshDigest !== work.resultDigest) {
-              changedRevision(preRefreshDigest);
-              return;
-            }
-            owned();
-            phase = 'cover_cache';
-            await options.refreshCoverCache?.([
-              ...new Set(
-                [work.trackId, song.coverArt, song.albumId].filter((id): id is string =>
-                  Boolean(id),
-                ),
-              ),
-            ]);
-            owned();
-            const requiredFields = Object.keys(work.patch) as MetadataField[];
-            phase = 'cover_compare';
-            const evidence = compareMetadataProjection(
-              snapshot,
-              song,
-              {
-                filename: posix.basename(work.key),
-                coverMatches: requiredFields.includes('cover')
-                  ? await options.coverMatches(work, snapshot, song, client)
-                  : true,
-              },
-              requiredFields,
-            );
-            phase = 'file_snapshot';
-            const currentDigest = (await options.fileSnapshot(work)).fullDigest;
-            if (currentDigest !== work.resultDigest) {
-              changedRevision(currentDigest);
-              return;
-            }
-            owned();
-            phase = 'record';
-            repo.recordReflection(claim, { status: evidence.status, evidence, relatedIds });
-            retry = evidence.status !== 'verified';
-            return;
-          } catch (error) {
-            if (!(error instanceof ExactPathFailure)) throw error;
-          }
+      await turn.scanUntil(async (find) => {
+        phase = 'lookup';
+        let id: string | undefined;
+        try {
+          id = await find(library, work.key);
+        } catch (error) {
+          // Gonic can show a file twice while it replaces a folder.
+          if (!(error instanceof ExactPathFailure)) throw error;
         }
-        await wait(Math.min(pollMs, Math.max(1, deadline - options.clock())), signal);
-      }
-      throw new Error('reflection_unavailable');
+        if (id === undefined) return false;
+        if (id !== work.trackId) {
+          recordReferenceConflict('track_id_changed');
+          return true;
+        }
+        phase = 'song';
+        const song = await client.getSong(id, { signal });
+        phase = 'references';
+        const afterReferences = await captureMetadataReferences(client, id, signal);
+        owned();
+        if (!compareMetadataReferences(references, afterReferences)) {
+          recordReferenceConflict('account_references_changed');
+          return true;
+        }
+        if (song.albumId) relatedIds.albumIds.push(song.albumId);
+        if (song.artistId) relatedIds.artistIds.push(song.artistId);
+        if (song.coverArt) relatedIds.coverIds.push(song.coverArt);
+        owned();
+        phase = 'file_snapshot';
+        const preRefreshDigest = (await options.fileSnapshot(work)).fullDigest;
+        if (preRefreshDigest !== work.resultDigest) {
+          changedRevision(preRefreshDigest);
+          return true;
+        }
+        owned();
+        phase = 'cover_cache';
+        await options.refreshCoverCache?.([
+          ...new Set(
+            [work.trackId, song.coverArt, song.albumId].filter((id): id is string => Boolean(id)),
+          ),
+        ]);
+        owned();
+        const requiredFields = Object.keys(work.patch) as MetadataField[];
+        phase = 'cover_compare';
+        const evidence = compareMetadataProjection(
+          snapshot,
+          song,
+          {
+            filename: posix.basename(work.key),
+            coverMatches: requiredFields.includes('cover')
+              ? await options.coverMatches(work, snapshot, song, client)
+              : true,
+          },
+          requiredFields,
+        );
+        phase = 'file_snapshot';
+        const currentDigest = (await options.fileSnapshot(work)).fullDigest;
+        if (currentDigest !== work.resultDigest) {
+          changedRevision(currentDigest);
+          return true;
+        }
+        owned();
+        phase = 'record';
+        repo.recordReflection(claim, { status: evidence.status, evidence, relatedIds });
+        retry = evidence.status !== 'verified';
+        return true;
+      });
     } catch (error) {
       options.reportFailure?.({
         phase,
@@ -278,9 +257,7 @@ export function createMetadataReflector(options: MetadataReflectorOptions) {
           relatedIds,
         });
     } finally {
-      clearTimeout(timer);
-      external?.removeEventListener('abort', abort);
-      coordinator.release(owner, retry);
+      turn.release(retry);
       if (retry) {
         try {
           if (repo.readWork(claim).stage === 'reflecting') repo.deferReflection(claim, retryMs);
@@ -301,7 +278,7 @@ export function createMetadataReflector(options: MetadataReflectorOptions) {
       repo.recordReferences(claim, references);
     },
     async runOnce(signal?: AbortSignal) {
-      if (signal?.aborted || !coordinator.available()) return false;
+      if (signal?.aborted || !visibility.available()) return false;
       const claim = repo.claimNext({
         workerId: 'metadata-reflection',
         leaseDurationMs: timeoutMs + 5000,

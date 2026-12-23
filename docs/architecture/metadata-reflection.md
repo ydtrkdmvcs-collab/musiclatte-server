@@ -7,6 +7,8 @@ shared scan cycle, locates exactly one configured path and verifies the same son
 references and standard projection. A successful file transaction alone is never `succeeded`.
 
 Imports and metadata share `registration_cycle` ownership/cooldown through `scan-coordinator`.
+`library-visibility` runs the scan and the lookup rounds for both; see
+[gonic registration](gonic-registration.md#durable-cycle-and-exact-lookup).
 The extracted exact-path lookup preserves P3 traversal and per-visibility-round caching. The
 scan remains full-library; narrow path lookup is not a scoped scan. Current metadata generation,
 scan owner, deadline and file digest are checked before completion. Stale ownership cannot
@@ -23,6 +25,9 @@ move files to conceal that limitation. Completion compares only the standard pro
 written by the current job, so a title-only edit is not held indefinitely by gonic's unrelated
 `Unknown Album` fallback. Saved-file digest, exact song ID and account references remain mandatory
 for every job, and any mismatch in a field that the job did change still blocks success.
+
+When gonic itself refuses the stored credential, the edit ends as `recovery_required` with
+`permission_changed`. An outage, or an HTTP error from a proxy, is retried.
 
 A changed song ID, ordered occurrence/star mismatch or missing baseline is `reference_conflict`.
 The candidate ID is not made a new available MediaLink and no playlists, stars or aliases are

@@ -3,7 +3,7 @@ import { readAutomationConfig } from './automation/config.js';
 import { configuredMediaFence, createCurationScheduler } from './curation/runtime.js';
 import { createMediaPublicationLedger } from './metadata/media-fence.js';
 import { createBackupPreviewIndexer } from './metadata/backup-preview.js';
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,13 +22,14 @@ import { createMetadataRevision } from './metadata/revision.js';
 import { metadataVerifiedProfile } from './metadata/api-config.js';
 import { createMetadataCoverVerifier } from './metadata/cover-verifier.js';
 import { metadataSelfTest } from './metadata/self-test.js';
-import { canEditMetadata, canRestoreMetadata } from './metadata/policy.js';
 import {
   metadataDirectory,
   readMetadataWorkerConfig,
   type MetadataEnvironment,
 } from './metadata/runtime-config.js';
 import { createSubsonicClient } from './subsonic/client.js';
+import { createAuthSigner } from './auth/session-service.js';
+import { createAcceptedWorkAccess } from './metadata/accepted-work-access.js';
 import { createMetadataJobAuthorizer } from './auth/metadata-job-authorizer.js';
 import { createOrganizationRepository } from './storage/organization-repository.js';
 import {
@@ -37,8 +38,8 @@ import {
   transientSqliteContention,
 } from './storage/sqlite-contention.js';
 import { createOrganizationFileStore } from './metadata/organization-file-store.js';
+import { createOrganizationRun } from './metadata/organization-run.js';
 import { createOrganizationWorker } from './metadata/organization-worker.js';
-import { resolveOrganizationAccountScope } from './metadata/organization-path.js';
 import { captureMetadataReferences } from './metadata/reference-check.js';
 import { createMetadataFileAccess } from './metadata/file-access.js';
 import { createOrganizationRegistration } from './metadata/organization-registration.js';
@@ -242,6 +243,25 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
       timeoutMs: config.policy.limits.timeoutMs,
       maxFileBytes: config.policy.limits.maxFileBytes,
     });
+    const organizationPolicy = automation.enabled ? automation.organization : undefined;
+    const sign = createAuthSigner(key);
+    const access = createAcceptedWorkAccess({
+      database,
+      policy: config.policy,
+      organizationAccounts: organizationPolicy?.accounts,
+      sessions,
+      grants,
+      connect: (proof) =>
+        createSubsonicClient({ upstream: config.upstream, timeoutMs: 5000, proof }),
+      identityKey: (instanceId, username) =>
+        Buffer.from(
+          sign('metadata-identity', JSON.stringify([instanceId, username])),
+          'base64url',
+        ).toString('hex'),
+      fileIdentity: (libraryId, relativeFileKey) =>
+        revisions.fileIdentity({ libraryId, relativeFileKey }),
+      signal,
+    });
     const deleteLibraryFile = createLibraryFileDeletionWorker({
       database,
       clock: Date.now,
@@ -251,77 +271,10 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
       fence,
       fileIdentity: (libraryId, relativeFileKey) =>
         revisions.fileIdentity({ libraryId, relativeFileKey }),
-      account: (sessionId) => {
-        const session = sessions.findByIdHash(sessionId);
-        return session
-          ? createSubsonicClient({
-              upstream: config.upstream,
-              timeoutMs: 5000,
-              proof: session.proof,
-            })
-          : null;
-      },
+      authorize: access.deletion,
     });
-    const account = async (work: MetadataWork) => {
-      const credential = () =>
-        work.actorTokenId
-          ? grants.authorizeAcceptedWork(work)
-          : work.actorSessionId
-            ? sessions.findByIdHash(work.actorSessionId)
-            : null;
-      const stored = credential();
-      if (!stored || stored.policyRevision !== work.policyRevision)
-        throw new Error('permission_changed');
-      const signed = createHmac('sha256', key)
-        .update(
-          JSON.stringify([
-            'musiclatte-auth',
-            1,
-            'metadata-identity',
-            JSON.stringify([stored.instanceId, stored.username]),
-          ]),
-        )
-        .digest('hex');
-      if (signed !== work.identityKey) throw new Error('permission_changed');
-      const client = createSubsonicClient({
-        upstream: config.upstream,
-        timeoutMs: 5000,
-        proof: stored.proof,
-      });
-      const user = await client.currentUser({ signal });
-      const folders = (await client.folders({ signal })).map((folder) => folder.id);
-      const library = config.policy.libraries.find((entry) => entry.id === work.libraryId);
-      const { song, path } = await client.recentSong(work.trackId, { signal });
-      const binding = db
-        .prepare('SELECT revision,gonic_song_id,relative_file_key FROM media_links WHERE id=?')
-        .get(work.mediaLinkId);
-      if (
-        !library ||
-        user.username !== stored.username ||
-        !folders.includes(library.musicFolderId) ||
-        song.id !== work.trackId ||
-        song.isDir ||
-        path !== work.key ||
-        !work.key.startsWith(`${library.relativeRoot}/`) ||
-        !binding ||
-        binding.revision !== work.bindingRevision ||
-        binding.gonic_song_id !== work.trackId ||
-        binding.relative_file_key !== work.key ||
-        revisions.fileIdentity({ libraryId: work.libraryId, relativeFileKey: work.key }) !==
-          work.fileIdentity ||
-        !credential()
-      )
-        throw new Error('permission_changed');
-      return { client, user, folders, library };
-    };
     const authorize = async (work: MetadataWork) => {
-      const { user, folders, library } = await account(work);
-      if (
-        work.restore
-          ? !canRestoreMetadata(config.policy, { ...user, musicFolderIds: folders }, work.libraryId)
-          : !canEditMetadata(config.policy, user.username, work.libraryId)
-      )
-        throw new Error('permission_changed');
+      const { library } = await access.writeEdit(work);
       let cover;
       const coverUploadId = metadataWorkerCoverUploadId(work.patch);
       if (coverUploadId) {
@@ -348,7 +301,7 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
       scanClient,
       libraries: config.policy.libraries,
       clock: Date.now,
-      accountClient: async (work) => (await account(work)).client,
+      accountClient: async (work) => (await access.observeEdit(work)).client,
       fileSnapshot: (work) => helper.read({ key: work.key, signal }),
       ...(config.coverCacheRoot
         ? { refreshCoverCache: createGonicCoverCache(config.coverCacheRoot) }
@@ -392,50 +345,7 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
             },
           })
         : undefined;
-    const organizationPolicy = automation.enabled ? automation.organization : undefined;
     const organizationRepository = createOrganizationRepository({ database, clock: Date.now });
-    const organizationAccount = async (
-      claim: Parameters<typeof organizationRepository.readBaseline>[0],
-    ) => {
-      if (!organizationPolicy) throw new Error('permission_changed');
-      const accepted = grants.authorizeAcceptedOrganization(claim.itemId);
-      if (
-        accepted.intent.libraryId !== claim.libraryId ||
-        accepted.intent.sourceKey !== claim.sourceKey ||
-        accepted.intent.targetKey !== claim.targetKey ||
-        accepted.intent.fileIdentity !== claim.fileIdentity ||
-        accepted.intent.audioIdentity !== claim.audioIdentity ||
-        accepted.intent.oldTrackId !== claim.oldTrackId
-      )
-        throw new Error('permission_changed');
-      const client = createSubsonicClient({
-        upstream: config.upstream,
-        timeoutMs: 5000,
-        proof: accepted.proof,
-      });
-      const user = await client.currentUser({ signal });
-      const folders = (await client.folders({ signal })).map((folder) => folder.id);
-      const library = config.policy.libraries.find((entry) => entry.id === claim.libraryId);
-      const account =
-        library &&
-        resolveOrganizationAccountScope({
-          relativeRoot: library.relativeRoot,
-          ownerUsername: accepted.username,
-          sourceKey: claim.sourceKey,
-          targetKey: claim.targetKey,
-          accounts: organizationPolicy.accounts,
-        });
-      if (
-        user.username !== accepted.username ||
-        !library ||
-        !account ||
-        account.status !== 'ready' ||
-        !folders.includes(library.musicFolderId) ||
-        !canEditMetadata(config.policy, accepted.username, claim.libraryId)
-      )
-        throw new Error('permission_changed');
-      return { username: accepted.username, client };
-    };
     const organizationWorker =
       organizationPolicy && fence
         ? createOrganizationWorker({
@@ -457,14 +367,15 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
             }),
             fileIdentity: (libraryId, relativeFileKey) =>
               revisions.fileIdentity({ libraryId, relativeFileKey }),
-            authorize: async (claim) => ({ client: (await organizationAccount(claim)).client }),
+            authorize: access.organization,
+            revision: (libraryId, relativeFileKey, digest) =>
+              revisions.fileRevision({ libraryId, relativeFileKey, digest }),
             captureReferences: (client, trackId) =>
               captureMetadataReferences(
                 client as ReturnType<typeof createSubsonicClient>,
                 trackId,
                 signal,
               ),
-            transientContention: transientSqliteContention,
           })
         : undefined;
     const organizationCurationRepository =
@@ -484,7 +395,6 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
             timeoutMs: config.policy.limits.timeoutMs,
             pollMs: 1000,
             retryMs: 30000,
-            wait: (ms, abort) => delay(ms, undefined, { signal: abort }),
             scanClient,
             libraries: config.policy.libraries,
             repository: organizationRepository,
@@ -517,50 +427,28 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
     const organizationReferences = organizationPolicy
       ? createReferenceMigration({
           repository: organizationRepository,
-          authorize: organizationAccount,
+          authorize: access.organization,
+        })
+      : undefined;
+    const organization = organizationWorker
+      ? createOrganizationRun({
+          repository: organizationRepository,
+          workerId,
+          leaseDurationMs: 30000,
+          steps: {
+            recover: organizationWorker.recover,
+            move: organizationWorker.move,
+            ...(organizationRegistration ? { register: organizationRegistration.process } : {}),
+            ...(organizationReferences ? { references: organizationReferences.process } : {}),
+          },
+          ready: (work) => work !== 'register' || !!organizationRegistration?.available(),
         })
       : undefined;
     const scheduler = createMetadataScheduler({
       ...(curation ? { inventory: (abort: AbortSignal) => curation.cycle(abort) } : {}),
-      ...(organizationWorker
+      ...(organization
         ? {
-            organize: async () => {
-              const recovery = organizationRepository.claimNext({
-                workerId,
-                leaseDurationMs: 30000,
-                recoveryOnly: true,
-              });
-              if (recovery) {
-                await organizationWorker.recover(recovery).catch(() => {});
-                return true;
-              }
-              const registration = organizationRepository.claimNext({
-                workerId,
-                leaseDurationMs: 30000,
-                registrationOnly: true,
-              });
-              if (registration && organizationRegistration) {
-                await organizationRegistration.process(registration, signal).catch(() => {});
-                return true;
-              }
-              const references = organizationRepository.claimNext({
-                workerId,
-                leaseDurationMs: 30000,
-                referenceOnly: true,
-              });
-              if (references && organizationReferences) {
-                await organizationReferences.process(references, signal).catch(() => {});
-                return true;
-              }
-              const claim = organizationRepository.claimNext({
-                workerId,
-                leaseDurationMs: 30000,
-                fileOnly: true,
-              });
-              if (!claim) return false;
-              await organizationWorker.process(claim).catch(() => {});
-              return true;
-            },
+            organize: (abort: AbortSignal) => organization.advance(abort),
           }
         : {}),
       recover: async (abort) => (await worker.recoverPending(abort)).processed > 0,

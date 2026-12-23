@@ -1,9 +1,8 @@
-import { createLibraryFileDeletions } from './library-file-deletions.js';
+import { createLibraryFileDeletions, type DeletionJob } from './library-file-deletions.js';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { SubsonicClient } from '../subsonic/client.js';
 import { SubsonicError } from '../subsonic/errors.js';
 import { createScanCoordinator } from '../subsonic/scan-coordinator.js';
-import { createExactPathLookup } from '../subsonic/exact-path-lookup.js';
 import type { MetadataPolicy } from './policy.js';
 import type { createMediaFence } from './media-fence.js';
 import type { createMetadataFileAccess } from './file-access.js';
@@ -13,7 +12,8 @@ export function createLibraryFileDeletionWorker(options: {
   clock(): number;
   policy: MetadataPolicy;
   scanClient: Pick<SubsonicClient, 'getSong' | 'startScan' | 'getScanStatus'>;
-  account(sessionId: string): SubsonicClient | null;
+  /** Throws unless the requesting account may still delete exactly this song. */
+  authorize(job: DeletionJob): Promise<void>;
   fileAccess: Pick<ReturnType<typeof createMetadataFileAccess>, 'deleteFile' | 'identify'>;
   fileIdentity(libraryId: string, key: string): string;
   fence?: ReturnType<typeof createMediaFence> | undefined;
@@ -32,22 +32,8 @@ export function createLibraryFileDeletionWorker(options: {
         !job.file_key.startsWith(library.relativeRoot + '/')
       )
         throw new Error('revision_conflict');
-      const authorize = async () => {
-        const client = options.account(job.session_id);
-        if (
-          !client ||
-          !(await client.currentUser({ signal })).adminRole ||
-          !(await client.folders({ signal })).some((f) => f.id === library.musicFolderId)
-        )
-          throw new Error('revision_conflict');
-        const found = await createExactPathLookup(client, {
-          signal,
-          assertOwned: () => signal.throwIfAborted(),
-        })(library, job.file_key);
-        if (found !== job.track_id) throw new Error('revision_conflict');
-      };
       if (job.state === 'queued') {
-        await authorize();
+        await options.authorize(job);
         jobs.beginCapture(job);
       } else if (job.state === 'capturing' || job.state === 'moving' || job.state === 'captured') {
         const identity = options.fileIdentity(job.library_id, job.file_key);
@@ -65,7 +51,7 @@ export function createLibraryFileDeletionWorker(options: {
               ))
             ) {
               jobs.assertIdle(job, identity);
-              await authorize();
+              await options.authorize(job);
               currentJob = jobs.reserveCapture(job, identity);
               await options.fileAccess.deleteFile(
                 'capture',

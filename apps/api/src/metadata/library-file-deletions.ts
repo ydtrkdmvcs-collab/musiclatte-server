@@ -10,7 +10,7 @@ import { createListeningRepository } from '../storage/listening-repository.js';
 import { createMediaLinkChanges } from '../storage/media-link-repository.js';
 import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 
-interface DeletionJob {
+export interface DeletionJob {
   id: string;
   library_id: string;
   track_id: string;
@@ -52,6 +52,11 @@ export function createLibraryFileDeletions(options: {
       throw new Error('revision_conflict');
     return row ? String(row.id) : null;
   }
+  /** A deletion that already holds the file does not wait for a move that has not started. */
+  const assertIdle = (job: DeletionJob, identity: string) =>
+    occupancy.assertDeletable(identity, job.library_id, job.file_key, {
+      reserved: job.state === 'moving',
+    });
   function finishCapture(job: DeletionJob) {
     options.database.transaction(() => {
       if (
@@ -168,12 +173,11 @@ export function createLibraryFileDeletions(options: {
         ).run(link, job.id);
       });
     },
-    assertIdle: (job: DeletionJob, identity: string) =>
-      occupancy.assertDeletable(identity, job.library_id, job.file_key),
+    assertIdle,
     reserveCapture(job: DeletionJob, identity: string): DeletionJob {
       const reservation = options.database.transaction(() => {
         const link = binding(job);
-        occupancy.assertDeletable(identity, job.library_id, job.file_key);
+        assertIdle(job, identity);
         if (job.state === 'capturing') {
           const cutoff = Number(
             db
@@ -232,8 +236,7 @@ export function createLibraryFileDeletions(options: {
           'registration_pending',
           'registration_ambiguous',
           'registration_path',
-          'authentication',
-          'forbidden',
+          'permission_changed',
         ].includes(error.message)
       ) {
         db.prepare(

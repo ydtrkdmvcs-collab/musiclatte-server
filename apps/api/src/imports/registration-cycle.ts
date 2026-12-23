@@ -1,13 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { SubsonicClient } from '../subsonic/client.js';
-import {
-  createExactPathLookup,
-  ExactPathFailure,
-  type PathFailure,
-} from '../subsonic/exact-path-lookup.js';
-import { createScanCoordinator } from '../subsonic/scan-coordinator.js';
+import { ExactPathFailure, type PathFailure } from '../subsonic/exact-path-lookup.js';
+import { createLibraryVisibility } from '../subsonic/library-visibility.js';
 import { validateRelativeKey } from './policy.js';
 
 export interface RegistrationCycleOptions {
@@ -52,6 +46,12 @@ export interface RegistrationWorkSource<T extends Target> {
   retry(target: T, owner: string, failure: Failure, nextAttemptAt: number): void;
 }
 
+const expired = 'registration_timeout';
+function failureOf(error: unknown): Failure {
+  if (error instanceof RegistrationFailure || error instanceof ExactPathFailure) return error.code;
+  return error instanceof Error && error.message === expired ? expired : 'registration_upstream';
+}
+
 /** One bounded visibility cycle. Each source claims and commits its own durable work. */
 export function createRegistrationCycle(
   options: RegistrationCycleOptions,
@@ -79,89 +79,56 @@ export function createRegistrationCycle(
       throw new Error('invalid_' + source + '_clock');
     return at;
   };
-  const coordinator = createScanCoordinator({
+  const visibility = createLibraryVisibility({
     database,
+    scanClient,
     clock: now,
     timeoutMs: timeout,
+    pollMs: poll,
     retryMs: retry,
+    wait: options.wait,
   });
-  const wait = options.wait ?? ((ms, signal) => delay(ms, undefined, { signal }));
 
   async function run<T extends Target>(
     work: RegistrationWorkSource<T>,
     external?: AbortSignal,
   ): Promise<T[]> {
-    if (external?.aborted || !coordinator.available()) return [];
-    const owner = randomUUID();
+    if (external?.aborted || !visibility.available()) return [];
     const at = now();
     const durationMs = timeout + 1000;
+    const turn = visibility.turn({ expired, signal: external });
     let acquired = false;
-    const acquire = () => {
-      acquired = coordinator.acquire(owner);
-      return acquired;
-    };
     const pending = new Map<T, Failure | undefined>();
     try {
       const items = work.claim({
-        owner,
+        owner: turn.owner,
         at,
         durationMs,
         initialRetryAt: at + durationMs + retry,
-        acquire,
+        acquire: () => (acquired = turn.acquire()),
       });
       if (!items.length) return [];
       for (const item of items) pending.set(item, undefined);
-      const controller = new AbortController();
-      const signal = external ? AbortSignal.any([external, controller.signal]) : controller.signal;
-      const deadline = now() + timeout;
-      const assertOwned = () => {
-        signal.throwIfAborted();
-        if (now() >= deadline || !coordinator.owns(owner))
-          throw new RegistrationFailure('registration_timeout');
-      };
-      const timer = setTimeout(() => controller.abort(), timeout);
       try {
-        assertOwned();
-        if (!(await scanClient.getScanStatus({ signal })).scanning) {
-          assertOwned();
-          await scanClient.startScan({ signal });
-        }
-        for (let round = 0; pending.size && round <= Math.ceil(timeout / poll); round++) {
-          assertOwned();
-          if (!(await scanClient.getScanStatus({ signal })).scanning) {
-            const lookup = createExactPathLookup(scanClient, { signal, assertOwned });
-            for (const item of pending.keys()) {
-              try {
-                assertOwned();
-                const library = libraries.get(item.libraryId);
-                if (!library) throw new RegistrationFailure('registration_path');
-                const songId = await lookup(library, item.relativeFileKey);
-                assertOwned();
-                await work.complete(item, songId, owner, assertOwned);
-                pending.delete(item);
-              } catch (error) {
-                pending.set(
-                  item,
-                  error instanceof RegistrationFailure || error instanceof ExactPathFailure
-                    ? error.code
-                    : 'registration_upstream',
-                );
-              }
+        await turn.scanUntil(async (find) => {
+          for (const item of pending.keys()) {
+            try {
+              const library = libraries.get(item.libraryId);
+              if (!library) throw new RegistrationFailure('registration_path');
+              const songId = await find(library, item.relativeFileKey);
+              if (songId === undefined) throw new RegistrationFailure('registration_pending');
+              turn.assertOwned();
+              await work.complete(item, songId, turn.owner, turn.assertOwned);
+              pending.delete(item);
+            } catch (error) {
+              pending.set(item, failureOf(error));
             }
           }
-          if (pending.size) await wait(Math.min(poll, Math.max(1, deadline - now())), signal);
-        }
+          return pending.size === 0;
+        });
       } catch (error) {
-        const code = external?.aborted
-          ? 'registration_cancelled'
-          : signal.aborted || now() >= deadline
-            ? 'registration_timeout'
-            : error instanceof RegistrationFailure
-              ? error.code
-              : 'registration_upstream';
+        const code = external?.aborted ? 'registration_cancelled' : failureOf(error);
         for (const [item, failure] of pending) if (!failure) pending.set(item, code);
-      } finally {
-        clearTimeout(timer);
       }
       return items;
     } finally {
@@ -170,9 +137,9 @@ export function createRegistrationCycle(
           const ended = now();
           for (const [item, failure] of pending) {
             const backoff = Math.min(3_600_000, retry * 2 ** Math.min(7, item.attempt - 1));
-            work.retry(item, owner, failure ?? 'registration_timeout', ended + backoff);
+            work.retry(item, turn.owner, failure ?? 'registration_timeout', ended + backoff);
           }
-          coordinator.release(owner, pending.size > 0);
+          turn.release(pending.size > 0);
         });
     }
   }

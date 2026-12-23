@@ -173,9 +173,10 @@ export function createMetadataCoverService(service: SessionService, p: MetadataP
         find(v, String(row.id), libraryId);
         return project(row);
       };
+      // An expired upload is gone; asking for it again stores it again.
+      cleanup();
       const existing = replay();
       if (existing) return existing;
-      cleanup();
       if (activeUploads >= 4) throw new ApiError(429, 'invalid_request');
       const id = randomUUID();
       const key = `${id}.upload`;

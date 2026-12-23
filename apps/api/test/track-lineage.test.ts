@@ -130,7 +130,7 @@ async function setup() {
     });
     repository.transition({ ...move, stage: 'moving' });
     repository.transition({ ...move, stage: 'moved' });
-    const registration = claim({ registrationOnly: true });
+    const registration = claim({ works: ['register'] });
     repository.transition({ ...registration, stage: 'scanning' });
     if (options.displaces)
       repository.approveTargetReplacement({

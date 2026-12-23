@@ -49,6 +49,11 @@ is enabled here. BFF `c=musiclatte-web`, native `c=musiclatte` and existing brow
 
 ## Durable cycle and exact lookup
 
+`subsonic/library-visibility.ts` owns the scan lease, the scan start, the polling, and the lookup rounds
+for registration, organization, and metadata reflection. Each caller supplies what to do once gonic is
+idle, and keeps its own backoff and error codes. File deletion holds the lease for one short step at a
+time and uses the coordinator directly.
+
 Schema **v5** adds `registration_attempts` and `registration_cycle` to v4. Prior migrations and
 existing item failure invariants are preserved. Registration failures live in their own table,
 because `import_items.failure_code` belongs exclusively to terminal failed downloads.

@@ -173,7 +173,19 @@ export function createOrganizationFileStore(options: {
     }
   }
 
+  const assertAvailable = (sourceFenceIdentity: string, targetFenceIdentity: string) => {
+    const availability = { allowOrganizationAlbumProjection: true };
+    options.assertAvailable?.(sourceFenceIdentity, availability);
+    options.assertAvailable?.(targetFenceIdentity, availability);
+  };
+
   return {
+    assertAvailable(input: { libraryId: string; sourceKey: string; targetKey: string }) {
+      assertAvailable(
+        options.fileIdentity(input.libraryId, input.sourceKey),
+        options.fileIdentity(input.libraryId, input.targetKey),
+      );
+    },
     async prepare(input: { libraryId: string; sourceKey: string; targetKey: string }) {
       assertRoot();
       validateExistingRelativeKey(input.sourceKey);
@@ -217,9 +229,7 @@ export function createOrganizationFileStore(options: {
         [input.sourceFenceIdentity, input.targetFenceIdentity],
         'publish',
         async () => {
-          const availability = { allowOrganizationAlbumProjection: true };
-          options.assertAvailable?.(input.sourceFenceIdentity, availability);
-          options.assertAvailable?.(input.targetFenceIdentity, availability);
+          assertAvailable(input.sourceFenceIdentity, input.targetFenceIdentity);
           const result = await invoke('move', input, control.crashAt);
           const identity = decodeIdentity(result);
           const audioIdentity = await options.inspectAudio(input.targetKey);

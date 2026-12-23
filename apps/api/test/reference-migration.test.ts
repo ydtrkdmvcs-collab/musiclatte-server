@@ -169,7 +169,7 @@ it('refuses an unrelated concurrent playlist edit without writing it', async () 
   const s = setup(['B', 'user-added']);
   await expect(s.migration.process(claim)).rejects.toThrow('reference_conflict');
   expect(s.writes).toEqual(['checkpoint:playlist:playlist-a', 'failed:playlist:playlist-a']);
-  expect(s.transitions).toEqual(['migrating_references', 'recovery_required']);
+  expect(s.transitions).toEqual(['migrating_references']);
 });
 
 it('reconciles an uncertain playlist write from exact readback', async () => {
@@ -179,18 +179,18 @@ it('reconciles an uncertain playlist write from exact readback', async () => {
   expect(s.transitions).toEqual(['migrating_references', 'verifying', 'verified:succeeded']);
 });
 
-it('records recovery without touching references when accepted authority is no longer valid', async () => {
+it('touches no references when accepted authority is no longer valid', async () => {
   const s = setup(['B'], { authorizeError: 'permission_changed' });
   await expect(s.migration.process(claim)).rejects.toThrow('permission_changed');
   expect(s.writes).toEqual([]);
-  expect(s.transitions).toEqual(['migrating_references', 'recovery_required']);
+  expect(s.transitions).toEqual(['migrating_references']);
 });
 
 it('keeps a failed deleted or read-only playlist checkpoint auditable', async () => {
   const s = setup(['B'], { playlistReadError: 'playlist_unavailable' });
   await expect(s.migration.process(claim)).rejects.toThrow('playlist_unavailable');
   expect(s.writes).toEqual(['checkpoint:playlist:playlist-a']);
-  expect(s.transitions).toEqual(['migrating_references', 'recovery_required']);
+  expect(s.transitions).toEqual(['migrating_references']);
 });
 
 it('verifies an unstarred baseline with zero playlists without adding a star', async () => {
@@ -208,7 +208,7 @@ it('still rejects an unexpected successor favorite without an approved replaceme
     successorStarred: true,
   });
   await expect(s.migration.process(claim)).rejects.toThrow('reference_conflict');
-  expect(s.transitions).toEqual(['migrating_references', 'recovery_required']);
+  expect(s.transitions).toEqual(['migrating_references']);
 });
 
 it('preserves an approved replacement successor favorite', async () => {
