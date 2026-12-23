@@ -31,7 +31,11 @@ import {
 import { createSubsonicClient } from './subsonic/client.js';
 import { createMetadataJobAuthorizer } from './auth/metadata-job-authorizer.js';
 import { createOrganizationRepository } from './storage/organization-repository.js';
-import { transientSqliteContention } from './storage/sqlite-contention.js';
+import {
+  deferOnContention,
+  retryOnContention,
+  transientSqliteContention,
+} from './storage/sqlite-contention.js';
 import { createOrganizationFileStore } from './metadata/organization-file-store.js';
 import { createOrganizationWorker } from './metadata/organization-worker.js';
 import { resolveOrganizationAccountScope } from './metadata/organization-path.js';
@@ -73,11 +77,7 @@ export function createMetadataScheduler(tasks: {
           ...(tasks.inventory ? [tasks.inventory] : []),
         ]) {
           if (signal.aborted) break;
-          try {
-            worked = (await work(signal)) || worked;
-          } catch (error) {
-            if (!metadataWorkerContention(error)) throw error;
-          }
+          worked = (await deferOnContention(() => work(signal))) || worked;
         }
         return worked;
       } finally {
@@ -87,9 +87,6 @@ export function createMetadataScheduler(tasks: {
   };
 }
 
-export function metadataWorkerContention(error: unknown): boolean {
-  return transientSqliteContention(error);
-}
 /** Read-only health inspection cannot initialize keys, execute tools, or refresh its own receipt. */
 export function metadataWorkerHealth(env: MetadataEnvironment, now = Date.now()): boolean {
   let db: DatabaseSync | undefined;
@@ -184,7 +181,7 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
       try {
         heartbeat();
       } catch (error) {
-        if (!metadataWorkerContention(error)) stop.abort();
+        if (!transientSqliteContention(error)) stop.abort();
       }
     }, 1000);
     const helper = createMetadataHelper({
@@ -467,7 +464,7 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
                 trackId,
                 signal,
               ),
-            transientContention: metadataWorkerContention,
+            transientContention: transientSqliteContention,
           })
         : undefined;
     const organizationCurationRepository =
@@ -585,30 +582,24 @@ export async function runMetadataWorker(env: MetadataEnvironment, external: Abor
     healthy = true;
     heartbeat();
     while (!signal.aborted) {
-      try {
+      await deferOnContention(async () => {
         await deleteLibraryFile(signal);
         await scheduler.cycle(signal);
         if (!signal.aborted) await indexBackup();
-      } catch (error) {
-        if (!metadataWorkerContention(error)) throw error;
-      }
+      });
       await delay(500, undefined, { signal }).catch(() => {});
     }
   } finally {
     stop.abort();
     if (timer) clearInterval(timer);
     if (owns)
-      for (let attempt = 0; attempt < 50; attempt++) {
-        try {
-          db.prepare(
+      await retryOnContention(() =>
+        db
+          .prepare(
             "UPDATE metadata_worker_state SET status='stopped',worker_id=NULL,heartbeat_at=NULL,active_item_id=NULL WHERE singleton=1 AND worker_id=?",
-          ).run(workerId);
-          break;
-        } catch (error) {
-          if (!metadataWorkerContention(error) || attempt === 49) throw error;
-          await delay(100);
-        }
-      }
+          )
+          .run(workerId),
+      );
     database.close();
   }
 }

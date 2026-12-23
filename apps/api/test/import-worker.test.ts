@@ -1010,10 +1010,76 @@ it('refuses an account directory already assigned to another identity', async ()
   expect(c.imports.getJob('other')).toBeNull();
 });
 
-it('publishes and recovers imports under the shared file fence with a durable dirty generation', async () => {
-  const s = await workerSUT('ok', (stage) => {
-    if (stage === 'published') throw new Error('synthetic crash');
-  });
+it('finishes a download while another process holds the database for a moment', async () => {
+  const s = await workerSUT();
+  const { DatabaseSync } = await import('node:sqlite');
+  const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+  try {
+    const worker = createWorkerRunner({
+      ...s.options,
+      acquireEngine: async (...input) => {
+        other.exec('BEGIN IMMEDIATE');
+        setTimeout(() => other.exec('COMMIT'), 300);
+        return s.options.acquireEngine(...input);
+      },
+    });
+    expect(await worker.runOnce()).toBe(true);
+    expect(s.item()).toMatchObject({ stage: 'registering', failureCode: null });
+  } finally {
+    other.close();
+  }
+});
+
+it('records why a download failed when the database is locked during its cleanup', async () => {
+  const s = await workerSUT();
+  const { DatabaseSync } = await import('node:sqlite');
+  const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+  try {
+    const worker = createWorkerRunner({
+      ...s.options,
+      acquireEngine: async () => {
+        other.exec('BEGIN IMMEDIATE');
+        setTimeout(() => other.exec('COMMIT'), 300);
+        throw new Error('invalid_media');
+      },
+    });
+    expect(await worker.runOnce()).toBe(true);
+    expect(s.item()).toMatchObject({ stage: 'failed', failureCode: 'invalid_media' });
+  } finally {
+    other.close();
+  }
+});
+
+it('leaves the next download queued when it is stopped while clearing old files', async () => {
+  const s = await workerSUT('exit');
+  await s.worker.runOnce();
+  expect(s.item().stage).toBe('failed');
+  s.c.db.connection.exec('UPDATE import_attempts SET cleaned_at=NULL');
+  s.c.db.connection
+    .prepare(
+      "INSERT INTO import_items(id,job_id,item_order,source_id,stage,attempt,stage_changed_at) VALUES('sibling','job',1,'lmnopqrstuv','queued',0,1000)",
+    )
+    .run();
+  const { DatabaseSync } = await import('node:sqlite');
+  const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+  const stop = new AbortController();
+  try {
+    other.exec('BEGIN IMMEDIATE');
+    setTimeout(() => {
+      stop.abort();
+      other.exec('COMMIT');
+    }, 300);
+    await s.restart().run(stop.signal);
+    expect(s.c.imports.getJob('job')!.items[1]).toMatchObject({
+      stage: 'queued',
+      failureCode: null,
+    });
+  } finally {
+    other.close();
+  }
+});
+
+async function fileProtection(s: Awaited<ReturnType<typeof workerSUT>>) {
   const { createMediaFence, createMediaPublicationLedger } =
     await import('../src/metadata/media-fence.js');
   const { createMetadataRevision } = await import('../src/metadata/revision.js');
@@ -1021,16 +1087,15 @@ it('publishes and recovers imports under the shared file fence with a durable di
   const { resolve } = await import('node:path');
   const lockRoot = join(realpathSync(s.c.root), 'locks');
   mkdirSync(lockRoot, { mode: 0o700 });
-  const fence = createMediaFence({
-    root: lockRoot,
-    python: '/usr/bin/python3',
-    helperPath: resolve('apps/api/helpers/media_fence.py'),
-    timeoutMs: 5000,
-  });
   const revisions = createMetadataRevision(new Uint8Array(32));
-  const protection = {
-    fence,
-    publications: createMediaPublicationLedger(s.c.db, () => 1000),
+  return {
+    fence: createMediaFence({
+      root: lockRoot,
+      python: '/usr/bin/python3',
+      helperPath: resolve('apps/api/helpers/media_fence.py'),
+      timeoutMs: 5000,
+    }),
+    publications: createMediaPublicationLedger(s.c.db, s.options.clock),
     fileIdentity: (libraryId: string, relativeFileKey: string) =>
       revisions.fileIdentity({ libraryId, relativeFileKey }),
     inspect: async (key: string) => ({
@@ -1039,6 +1104,87 @@ it('publishes and recovers imports under the shared file fence with a durable di
         .digest('hex'),
     }),
   };
+}
+
+it('lets other downloads finish while an import waits for a file in use', async () => {
+  const s = await workerSUT();
+  const protection = await fileProtection(s);
+  const worker = createWorkerRunner({ ...s.options, mediaProtection: protection });
+  const add = (id: string, operation: string, sourceId: string, account = true) =>
+    s.c.imports.createJob({
+      id,
+      identityKey: 'a'.repeat(64),
+      libraryId: 'library',
+      ...(account ? { accountDirectory: 'listener' } : {}),
+      operationIdHash: operation.repeat(64),
+      requestHash: operation.repeat(64),
+      items: [{ id: `${id}-item`, sourceId }],
+    });
+  const stage = (id: string) => s.c.imports.getJob(id)!.items[0]!.stage;
+  s.c.db.connection.prepare("DELETE FROM import_items WHERE job_id='job'").run();
+  add('first', '1', 'abcdefghijk');
+  await worker.runOnce();
+  expect(stage('first')).toBe('registering');
+
+  const [fileKey] = s.files();
+  const held = await protection.fence.acquire(
+    protection.fileIdentity('library', String(fileKey)),
+    'verify',
+  );
+  add('blocked', '2', 'abcdefghijk');
+  await worker.runOnce();
+  expect(stage('blocked')).toBe('publishing');
+  add('behind', '3', 'mnopqrstuvw', false);
+  await worker.runOnce();
+  expect(stage('behind')).toBe('registering');
+
+  await held.release();
+  s.expire();
+  await worker.runOnce();
+  expect(stage('blocked')).toBe('registering');
+});
+
+/** The music file does not exist yet, so only the kept staging file can finish the import. */
+it.each(['shared fence', 'no fence'])(
+  'keeps the staged file when the database is locked during publication (%s)',
+  async (protection) => {
+    const s = await workerSUT();
+    const { DatabaseSync } = await import('node:sqlite');
+    const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+    const events: unknown[] = [];
+    let locked = false;
+    const worker = createWorkerRunner({
+      ...s.options,
+      ...(protection === 'shared fence' ? { mediaProtection: await fileProtection(s) } : {}),
+      logger: (event) => events.push(event),
+      checkpoint(stage) {
+        if (stage !== 'pending_synced' || locked) return;
+        locked = true;
+        other.exec('BEGIN IMMEDIATE');
+        setTimeout(() => other.exec('COMMIT'), 300);
+      },
+    });
+    try {
+      await worker.runOnce();
+      expect(s.item()).toMatchObject({ stage: 'publishing', failureCode: null });
+      expect(events.at(-1)).toEqual({ stage: 'waiting' });
+      expect(s.files()).toHaveLength(0);
+
+      s.expire();
+      await worker.runOnce();
+      expect(s.item()).toMatchObject({ stage: 'registering', failureCode: null });
+      expect(s.files()).toHaveLength(1);
+    } finally {
+      other.close();
+    }
+  },
+);
+
+it('publishes and recovers imports under the shared file fence with a durable dirty generation', async () => {
+  const s = await workerSUT('ok', (stage) => {
+    if (stage === 'published') throw new Error('synthetic crash');
+  });
+  const protection = await fileProtection(s);
   const worker = createWorkerRunner({ ...s.options, mediaProtection: protection });
   await expect(worker.runOnce()).rejects.toThrow('synthetic crash');
   expect(

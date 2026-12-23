@@ -3,6 +3,7 @@ import {
   type EngineFailure,
   type createEngineRepository,
 } from '../storage/engine-repository.js';
+import { retryOnContention } from '../storage/sqlite-contention.js';
 import type { EngineCandidate, EngineStore } from './engine-store.js';
 import type { EngineUpdater } from './updater.js';
 
@@ -29,25 +30,29 @@ export function createEngineScheduler(options: {
         const pointer = store.readPointer();
         if (!pointer) throw new Error('invalid_executable');
         candidate = await updater.prepareCandidate(pointer.active, signal);
+        const found = candidate;
         repository.assertOwned(token);
-        repository.finishCheck(token, candidate ?? undefined);
-        retained = candidate !== null;
+        // Losing a result would leave the engine in `checking` until the next daily check.
+        await retryOnContention(() => repository.finishCheck(token, found ?? undefined));
+        retained = found !== null;
         return true;
       } catch (error) {
         const code = engineFailure(error, 'update_failed');
         // A stale process may clean only its own candidate; it cannot publish a result.
         repository.assertOwned(token);
-        repository.fail(
-          token,
-          code === 'update_failed' ? 'update_failed' : 'validation_failed',
-          code,
+        await retryOnContention(() =>
+          repository.fail(
+            token,
+            code === 'update_failed' ? 'update_failed' : 'validation_failed',
+            code,
+          ),
         );
         return true;
       } finally {
         try {
           if (candidate && !retained) store.removeCandidate(candidate.key);
         } finally {
-          repository.unlock(token);
+          await retryOnContention(() => repository.unlock(token));
         }
       }
     },

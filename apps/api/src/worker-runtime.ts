@@ -17,6 +17,7 @@ import { importHeartbeatMaxAgeMs } from './imports/import-service.js';
 import { createEngineProvider } from './engine/provider.js';
 import { createEngineRequestWorker } from './engine/request-worker.js';
 import { openDatabase, validateSchema } from './storage/database.js';
+import { deferOnContention } from './storage/sqlite-contention.js';
 import { createSubsonicClient } from './subsonic/client.js';
 
 type Environment = Record<string, string | undefined>;
@@ -214,8 +215,10 @@ export async function runWorker(env: Environment, signal: AbortSignal) {
     const requests = createEngineRequestWorker({ database, clock: Date.now, provider });
     const maintenance = async () => {
       while (!combined.aborted) {
-        await requests.processNext(combined);
-        await provider.checkDue(combined);
+        await deferOnContention(async () => {
+          await requests.processNext(combined);
+          await provider.checkDue(combined);
+        });
         await delay(1000, undefined, { signal: combined }).catch(() => {});
       }
     };

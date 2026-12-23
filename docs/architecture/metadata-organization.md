@@ -125,7 +125,9 @@ An explicitly approved target replacement still rejects any displaced alias with
 import, organization, or curation-claim work. A metadata `recovery_required` row is a terminal audit
 checkpoint without a runnable claim, so it does not by itself keep the displaced alias active. Its
 immutable history and backup remain preserved after the alias is retired; every nonterminal
-metadata stage continues to block replacement.
+metadata stage continues to block replacement. This is deliberately looser than the general
+occupancy rule, where a row without a saved receipt still occupies the file: the approved
+replacement discards the displaced bytes, so their uncertainty no longer matters.
 
 Gonic may reuse the displaced destination's song ID when the replacement keeps the exact managed
 path. The active source curation row owns that live ID after rebind. To satisfy the curation table's

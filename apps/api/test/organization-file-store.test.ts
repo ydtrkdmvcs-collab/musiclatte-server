@@ -89,6 +89,68 @@ with patch.object(module.os, "listdir", return_value=["Legacy", "LEGACY"]):
   expect(result.status, result.stderr).toBe(0);
 });
 
+it('classifies a source beside an equivalent sibling directory by the same rule as the move', () => {
+  const s = setup();
+  const script = `
+import importlib.util, json, os, sys
+
+spec = importlib.util.spec_from_file_location("organization_move", ${JSON.stringify(resolve('apps/api/helpers/organization_move.py'))})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+root, source, target = sys.argv[1:]
+info = os.stat(root)
+request = {"root": root, "rootIdentity": {"device": str(info.st_dev), "inode": str(info.st_ino)},
+           "sourceKey": source, "targetKey": target, "maxFileBytes": 1024}
+listdir = os.listdir
+# A case-insensitive disk cannot hold both names, so the sibling is added to the listing.
+module.os.listdir = lambda fd: listdir(fd) + (["LEGACY"] if "Legacy" in listdir(fd) else [])
+fd = module.root_descriptor(request)
+request["expected"] = module.prepare(request, fd)
+before = module.classify(request, fd)["state"]
+module.move(request, fd)
+print(json.dumps([before, module.classify(request, fd)["state"]]))
+`;
+  const result = spawnSync(
+    python,
+    ['-I', '-B', '-c', script, s.musicRoot, s.sourceKey, s.targetKey],
+    { encoding: 'utf8' },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(['source_only', 'target_only']);
+});
+
+it('classifies a source beside an equivalent sibling file by the same rule as the move', () => {
+  const s = setup();
+  const script = `
+import importlib.util, json, os, sys
+
+spec = importlib.util.spec_from_file_location("organization_move", ${JSON.stringify(resolve('apps/api/helpers/organization_move.py'))})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+root, source, target = sys.argv[1:]
+info = os.stat(root)
+request = {"root": root, "rootIdentity": {"device": str(info.st_dev), "inode": str(info.st_ino)},
+           "sourceKey": source, "targetKey": target, "maxFileBytes": 1024}
+listdir = os.listdir
+parent = os.stat(os.path.dirname(os.path.join(root, source))).st_ino
+sibling = os.path.basename(source).upper()
+# A case-insensitive disk cannot hold both names, so the sibling is added to the listing.
+module.os.listdir = lambda fd: listdir(fd) + ([sibling] if os.fstat(fd).st_ino == parent else [])
+fd = module.root_descriptor(request)
+request["expected"] = module.prepare(request, fd)
+before = module.classify(request, fd)["state"]
+module.move(request, fd)
+print(json.dumps([before, module.classify(request, fd)["state"]]))
+`;
+  const result = spawnSync(
+    python,
+    ['-I', '-B', '-c', script, s.musicRoot, s.sourceKey, s.targetKey],
+    { encoding: 'utf8' },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(['source_only', 'target_only']);
+});
+
 it('atomically moves one regular file while preserving identity, mode, owner, and bytes', async () => {
   const s = setup();
   const before = lstatSync(join(s.musicRoot, s.sourceKey));

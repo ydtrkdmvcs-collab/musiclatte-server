@@ -1,5 +1,6 @@
 import type { ManagementDatabase } from '../storage/database.js';
 import { createEngineRequestRepository } from '../storage/engine-request-repository.js';
+import { transientSqliteContention } from '../storage/sqlite-contention.js';
 import type { EngineProvider } from './provider.js';
 
 /** Deployment owns the timer and shutdown. HTTP only writes the mailbox and never imports this worker. */
@@ -24,6 +25,7 @@ export function createEngineRequestWorker(options: {
       } catch (error) {
         const retry =
           signal?.aborted ||
+          transientSqliteContention(error) ||
           (error instanceof Error && ['engine_busy', 'engine_claim_lost'].includes(error.message));
         // Raw process/file errors never enter the durable receipt or API projection.
         repository.finish(request.owner, retry ? 'pending' : 'failed');

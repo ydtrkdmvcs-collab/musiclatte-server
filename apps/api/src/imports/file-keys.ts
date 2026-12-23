@@ -15,6 +15,7 @@ import {
 import { open, type FileHandle } from 'node:fs/promises';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { transientSqliteContention } from '../storage/sqlite-contention.js';
 import { validateRelativeKey } from './policy.js';
 
 export interface MediaMetadata {
@@ -28,6 +29,9 @@ export interface MediaMetadata {
 function fail(code = 'invalid_file_key'): never {
   throw new Error(code);
 }
+/** Nothing was published and the same attempt can succeed later, so the caller must see why. */
+const canWait = (error: unknown) =>
+  (error instanceof Error && error.message === 'file_busy') || transientSqliteContention(error);
 function isWithin(root: string, path: string): boolean {
   return path === root || path.startsWith(`${root}${sep}`);
 }
@@ -362,6 +366,7 @@ async function publish(options: PublishOptions): Promise<'published' | 'duplicat
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     if (['invalid_file_key', 'invalid_media', 'file_conflict'].includes(code)) throw error;
+    if (!published && canWait(error)) throw error;
     return fail(published ? 'publish_uncertain' : 'publish_failed');
   } finally {
     let cleanupFailed = false;
@@ -409,13 +414,17 @@ async function publish(options: PublishOptions): Promise<'published' | 'duplicat
   }
 }
 
-/** Public boundary errors contain codes only, including failures from cleanup. */
+/**
+ * Errors contain codes only, including failures from cleanup. Only a reason to wait passes through
+ * unchanged, and only when nothing was published.
+ */
 export async function publishMediaFile(
   options: PublishOptions,
 ): Promise<'published' | 'duplicate_candidate'> {
   try {
     return await publish(options);
   } catch (error) {
+    if (canWait(error)) throw error;
     const code = error instanceof Error ? error.message : '';
     return fail(
       ['invalid_file_key', 'invalid_media', 'file_conflict', 'publish_uncertain'].includes(code)

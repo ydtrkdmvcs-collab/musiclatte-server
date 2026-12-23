@@ -270,12 +270,13 @@ export function createMetadataFileStore(
                 validateExistingRelativeKey(value.candidateKey as string);
               }
               if (publication) options.publications!.validate(publication);
-              if (publication && value.stage === 'candidate_verified')
-                options.publications!.dirty(publication, input.itemId);
               if (publication && value.stage === 'file_saved')
                 options.publications!.recordMediaPublication(publication, String(value.digest));
               await hooks!.onEvent(value as unknown as FileTransactionEvent, { kill });
               if (error) return;
+              // The helper writes only after this acknowledgement, and a refused edit never gets here.
+              if (publication && value.stage === 'candidate_verified')
+                options.publications!.dirty(publication, input.itemId);
               if (value.stage === 'file_saved') result = value as unknown as FileSavedReceipt;
               child.stdin.write(
                 JSON.stringify({ ack: value.stage, generation: input.generation }) + '\n',

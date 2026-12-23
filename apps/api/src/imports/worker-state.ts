@@ -6,6 +6,12 @@ import { createMediaLinkChanges } from '../storage/media-link-repository.js';
 import { validateRelativeKey } from './policy.js';
 import { RegistrationFailure } from './registration-cycle.js';
 
+/**
+ * Holds the lease columns of a publication that waits for its file. No process works on it, so
+ * other downloads may run; the expiry is the time of the next attempt.
+ */
+const waitingOwner = 'waiting-for-file';
+
 export interface PublishIntent {
   fileKey: string;
   stagingKey: string;
@@ -97,9 +103,9 @@ export function createWorkerLedger(
         if (
           db
             .prepare(
-              "SELECT 1 FROM import_items WHERE stage IN ('resolving','downloading','postprocessing','publishing') AND lease_expires_at>? LIMIT 1",
+              "SELECT 1 FROM import_items WHERE stage IN ('resolving','downloading','postprocessing','publishing') AND lease_owner<>? AND lease_expires_at>? LIMIT 1",
             )
-            .get(at)
+            .get(waitingOwner, at)
         )
           return null;
         const row = db
@@ -267,6 +273,18 @@ export function createWorkerLedger(
         return imports.getJob(job.id)!;
       });
     },
+    /** Keeps the publish intent and lets other downloads run until the next attempt. */
+    wait(id: string) {
+      database.transaction(() => {
+        const row = assertOwned(id);
+        if (row.stage !== 'publishing') throw new Error('worker_transition_invalid');
+        db.prepare('UPDATE import_items SET lease_owner=?,lease_expires_at=? WHERE id=?').run(
+          waitingOwner,
+          now() + leaseMs,
+          id,
+        );
+      });
+    },
     finish(id: string, cancelled: boolean, failureCode: string) {
       database.transaction(() => {
         assertOwned(id);
@@ -305,8 +323,8 @@ export function createWorkerLedger(
     },
     idle() {
       db.prepare(
-        "UPDATE worker_state SET worker_id=?,status='idle',heartbeat_at=?,active_item_id=NULL WHERE singleton=1 AND NOT EXISTS (SELECT 1 FROM import_items WHERE stage IN ('resolving','downloading','postprocessing','publishing') AND lease_expires_at>?)",
-      ).run(owner, now(), now());
+        "UPDATE worker_state SET worker_id=?,status='idle',heartbeat_at=?,active_item_id=NULL WHERE singleton=1 AND NOT EXISTS (SELECT 1 FROM import_items WHERE stage IN ('resolving','downloading','postprocessing','publishing') AND lease_owner<>? AND lease_expires_at>?)",
+      ).run(owner, now(), waitingOwner, now());
     },
     stop() {
       db.prepare(

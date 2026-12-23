@@ -1,5 +1,6 @@
 import type { ManagementDatabase } from '../storage/database.js';
 import { createEngineRepository } from '../storage/engine-repository.js';
+import { retryOnContention } from '../storage/sqlite-contention.js';
 import { createEngineStore, type EngineFile, type EnginePointer } from './engine-store.js';
 import { createEngineUpdater, type EngineRuntime } from './updater.js';
 import { createEngineScheduler, engineFailure } from './scheduler.js';
@@ -82,9 +83,13 @@ export function createEngineProvider(options: EngineProviderOptions) {
         throw new Error('invalid_source');
       signal?.throwIfAborted();
       if (sourceId !== undefined && repository.get().candidateVersion !== null) {
-        const token = repository.claim('use');
-        if (token) {
-          const state = repository.get();
+        // A short lock elsewhere must not fail the download that happens to try the new version.
+        const token = await retryOnContention(() => repository.claim('use'));
+        const state = repository.get();
+        if (token && state.candidateVersion === null) {
+          // A restore finished during that wait and dropped the candidate.
+          await retryOnContention(() => repository.unlock(token));
+        } else if (token) {
           let committed = false;
           try {
             if (!state.candidateKey || !state.candidateVersion || !state.candidateHash)
@@ -103,7 +108,7 @@ export function createEngineProvider(options: EngineProviderOptions) {
             const next: EnginePointer = { active, previous, status: 'active' };
             store.writePointer(next);
             committed = true;
-            repository.reconcile(token, next);
+            await retryOnContention(() => repository.reconcile(token, next));
           } catch (error) {
             if (committed) throw error;
             repository.assertOwned(token);
@@ -115,21 +120,23 @@ export function createEngineProvider(options: EngineProviderOptions) {
               // Rename can succeed before directory fsync fails. Reconcile the visible commit,
               // but surface uncertainty rather than pretending this item fell back to old active.
               store.inspect(store.executable(visible.active), visible.active.hash);
-              repository.reconcile(token, visible);
+              await retryOnContention(() => repository.reconcile(token, visible));
               throw new Error('activation_failed');
             }
             if (!signal?.aborted)
-              repository.fail(
-                token,
-                'validation_failed',
-                engineFailure(error, 'activation_failed'),
+              await retryOnContention(() =>
+                repository.fail(
+                  token,
+                  'validation_failed',
+                  engineFailure(error, 'activation_failed'),
+                ),
               );
           } finally {
             try {
               if (state.candidateKey && repository.get().candidateKey !== state.candidateKey)
                 store.removeCandidate(state.candidateKey);
             } finally {
-              repository.unlock(token);
+              await retryOnContention(() => repository.unlock(token));
             }
           }
         }

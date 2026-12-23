@@ -21,7 +21,8 @@ to retain uid/gid also rejects publication. S07 owns deployment readiness enforc
    S03 helper in this same locked process, or copy a scoped verified restore backup exactly.
    Preserve mode/owner, advance mtime, fsync, and persist verified candidate digest in the journal.
 4. Emit `candidate_verified`; Node rechecks current authorization/fence, records the candidate
-   intent in `prepared`, then acknowledges publication.
+   intent in `prepared`, marks the file as being published, then acknowledges publication. A refused
+   edit is never marked.
 5. Recheck source identity/stat/full digest and candidate inode/digest. Atomically replace the
    leaf without first unlinking it. Fsync its directory, reopen and verify the final snapshot.
 6. Emit `file_saved`; Node commits the receipt before acknowledging. Session expiration after
@@ -37,7 +38,8 @@ non-audio extension. S05 must verify that the actual gonic scanner ignores it.
 On restart, recovery reacquires the same OS lock, verifies the backup and compares final bytes.
 Preimage means safe failure requiring a fresh user retry; a verified candidate means recover
 only the receipt and fsync the directory. Any other observation means `recovery_required`;
-all evidence stays intact and subsequent claims on that file are blocked. A DB candidate digest
+all evidence stays intact and subsequent claims on that file are blocked, because no saved receipt
+exists for it. A DB candidate digest
 must agree with the journal. No inferred automatic restore occurs. Existing open streams retain
 the old inode; a new stream opens the replacement.
 

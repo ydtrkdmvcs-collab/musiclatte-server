@@ -38,6 +38,16 @@ metadata using the import repository. Heartbeats renew the lease and update work
 loop reports idle. A stale owner cannot commit file publication, update the receipt, or clear another
 worker's health row. Process, audio validation, copy and fsync occur outside transactions.
 
+A publication whose file is in use (`file_busy`), or whose outcome is still unknown, gives up its
+place instead of holding the queue: the item stays `publishing` with its intent, its lease columns
+carry a waiting owner, and the expiry is the time of the next attempt. Other downloads run in the
+meantime.
+
+Another process may hold the SQLite write lock longer than the 100 ms wait. The rule lives in
+`storage/sqlite-contention.ts` and both workers share it: a loop turn is skipped until the next
+tick, a missed heartbeat is renewed by the next one, and a write that the running item must not lose
+is repeated without blocking the event loop. Every other storage error still ends the worker.
+
 ## Downloader boundary
 
 `createDownloader().run` reconstructs a canonical single-video URL from the validated source ID.
@@ -85,6 +95,7 @@ a crash immediately after final link creation.
 | External same-source final wins, including before restart | Verified duplicate; preserve final                                                           | None                    |
 | Same-name wrong-source/invalid file before intent         | Fail closed; preserve existing bytes                                                         | None                    |
 | Receipt committed; response lost                          | Registering excluded from download claims; clean unacknowledged staging                      | Existing event only     |
+| File in use by an edit, review or deletion                | Keep publishing/intent, let other downloads run, retry after the wait                        | None until confirmed    |
 | Final file may exist but reconciliation fails             | Keep publishing/intent for recovery; preserve all final files                                | None until confirmed    |
 
 The receipt transaction creates or finds the pending MediaLink, inserts the item's unique DownloadEvent

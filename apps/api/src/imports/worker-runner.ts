@@ -11,6 +11,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagementDatabase } from '../storage/database.js';
 import { createDownloader, type Engine } from './downloader.js';
 import { createWorkerLedger } from './worker-state.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
+import {
+  deferOnContention,
+  retryOnContention,
+  transientSqliteContention,
+} from '../storage/sqlite-contention.js';
 import {
   prepareMediaFileKey,
   publishMediaFile,
@@ -60,6 +66,8 @@ const failures = new Set([
   'worker_interrupted',
   'invalid_engine',
 ]);
+/** Ledger writes of the running item; losing one to another process's lock would fail the download. */
+const persist = retryOnContention;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 /** One serial worker. Construction is inert; deployment owns engine provision and process activation. */
@@ -82,6 +90,7 @@ export function createWorkerRunner(options: WorkerOptions) {
     owner,
     options.leaseDurationMs,
   );
+  const occupancy = createLibraryFileOccupancy(options.database.connection, options.clock);
   const downloader = createDownloader(options);
   const registration = options.registration
     ? createRegistrationService({
@@ -94,7 +103,7 @@ export function createWorkerRunner(options: WorkerOptions) {
   let busy = false;
   let stopping = false;
   let active: AbortController | undefined;
-  const cleanup = (keys: string[]) => {
+  const cleanup = async (keys: string[]) => {
     for (const key of keys) {
       // Never enumerate/delete arbitrary root contents or follow a persisted symlink.
       if (!uuid.test(key)) throw new Error('worker_cleanup_failed');
@@ -102,22 +111,22 @@ export function createWorkerRunner(options: WorkerOptions) {
       const path = join(options.stagingRoot, key);
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat) {
-        ledger.cleaned(key);
+        await persist(() => ledger.cleaned(key));
         continue;
       }
       if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path)
         throw new Error('worker_cleanup_failed');
       rmSync(path, { recursive: true });
-      ledger.cleaned(key);
+      await persist(() => ledger.cleaned(key));
     }
   };
-  const cleanupCompleted = () => {
+  const cleanupCompleted = async () => {
     const rows = options.database.connection
       .prepare(
         "SELECT a.staging_key FROM import_attempts a JOIN import_items i ON i.id=a.item_id WHERE a.cleaned_at IS NULL AND i.stage IN ('registering','ready','duplicate','failed','cancelled') AND i.lease_owner IS NULL",
       )
       .all();
-    cleanup(rows.map((row) => String(row.staging_key)));
+    await cleanup(rows.map((row) => String(row.staging_key)));
   };
   const runOnce = async (): Promise<boolean> => {
     if (busy || stopping) return false;
@@ -146,7 +155,9 @@ export function createWorkerRunner(options: WorkerOptions) {
       }
     };
     try {
-      cleanupCompleted();
+      await cleanupCompleted();
+      // A stop can arrive during that wait; the next download has not started yet.
+      if (stopping) return false;
       const claim = ledger.claim();
       if (!claim) {
         active = new AbortController();
@@ -155,8 +166,8 @@ export function createWorkerRunner(options: WorkerOptions) {
           () => {
             try {
               ledger.idle();
-            } catch {
-              active?.abort();
+            } catch (error) {
+              if (!transientSqliteContention(error)) active?.abort();
             }
           },
           Math.max(10, Math.floor(options.leaseDurationMs / 3)),
@@ -171,7 +182,12 @@ export function createWorkerRunner(options: WorkerOptions) {
       active = new AbortController();
       const signal = active.signal;
       const check = () => {
-        ledger.heartbeat(item.id);
+        try {
+          ledger.heartbeat(item.id);
+        } catch (error) {
+          // The lease outlives several heartbeats; the next one renews it.
+          if (!transientSqliteContention(error)) throw error;
+        }
         if (!publication && (stopping || ledger.imports.getJob(job.id)?.cancelRequestedAt !== null))
           active?.abort();
       };
@@ -188,14 +204,18 @@ export function createWorkerRunner(options: WorkerOptions) {
       );
       checkpoint('claimed');
       if (recovering && !publication) {
-        cleanup(ledger.stagingKeys(item.id));
-        ledger.finish(item.id, job.cancelRequestedAt !== null, 'worker_interrupted');
+        await cleanup(ledger.stagingKeys(item.id));
+        await persist(() =>
+          ledger.finish(item.id, job.cancelRequestedAt !== null, 'worker_interrupted'),
+        );
         finalized = true;
         return true;
       }
       if (!publication && signal.aborted) {
-        cleanup(ledger.stagingKeys(item.id));
-        ledger.finish(item.id, job.cancelRequestedAt !== null, 'worker_interrupted');
+        await cleanup(ledger.stagingKeys(item.id));
+        await persist(() =>
+          ledger.finish(item.id, job.cancelRequestedAt !== null, 'worker_interrupted'),
+        );
         finalized = true;
         return true;
       }
@@ -220,12 +240,13 @@ export function createWorkerRunner(options: WorkerOptions) {
             throw error;
           }
           ledger.assertOwned(item.id);
-          intent = ledger.newIntent(existing.fileKey, `${randomUUID()}/audio.mp3`, true);
-          ledger.saveIntent(item.id, intent);
+          const saved = ledger.newIntent(existing.fileKey, `${randomUUID()}/audio.mp3`, true);
+          intent = saved;
+          await persist(() => ledger.saveIntent(item.id, saved));
           publication = true;
         } else {
           const stagingKey = randomUUID();
-          ledger.startAttempt(item.id, stagingKey);
+          await persist(() => ledger.startAttempt(item.id, stagingKey));
           mkdirSync(join(options.stagingRoot, stagingKey), { mode: 0o700 });
           const acquisitionTimeout = new AbortController();
           const acquired = await new Promise<Engine>((resolve, reject) => {
@@ -266,17 +287,17 @@ export function createWorkerRunner(options: WorkerOptions) {
             version: acquired.version,
             executable: acquired.executable,
           });
-          ledger.engine(item.id, engine.version);
+          await persist(() => ledger.engine(item.id, engine.version));
           signal.throwIfAborted();
           const artifact = await downloader.run(
             item.sourceId,
             engine,
             stagingKey,
             signal,
-            (stage, metadata) => {
+            async (stage, metadata) => {
               check();
               signal.throwIfAborted();
-              ledger.advance(item.id, stage, metadata);
+              await persist(() => ledger.advance(item.id, stage, metadata));
               checkpoint(stage);
             },
           );
@@ -301,8 +322,9 @@ export function createWorkerRunner(options: WorkerOptions) {
             await downloader.validateFile(options.musicRoot, fileKey, item.sourceId, signal);
           check();
           signal.throwIfAborted();
-          intent = ledger.newIntent(fileKey, artifact.fileKey, exists);
-          ledger.saveIntent(item.id, intent);
+          const saved = ledger.newIntent(fileKey, artifact.fileKey, exists);
+          intent = saved;
+          await persist(() => ledger.saveIntent(item.id, saved));
           publication = true;
         }
         checkpoint('intent');
@@ -361,12 +383,8 @@ export function createWorkerRunner(options: WorkerOptions) {
                 return;
               }
               options.database.transaction(() => {
-                const locked = options.database.connection
-                  .prepare(
-                    "SELECT 1 FROM metadata_items i JOIN media_links m ON m.id=i.media_link_id WHERE m.library_id=? AND m.relative_file_key=? AND (i.stage IN ('preparing','backed_up','prepared','recovery_required') OR EXISTS (SELECT 1 FROM metadata_file_locks l WHERE l.item_id=i.id)) LIMIT 1",
-                  )
-                  .get(job.libraryId, finalIntent.fileKey);
-                if (locked) throw new Error('file_conflict');
+                if (occupancy.metadataWorkAt(job.libraryId, finalIntent.fileKey).length)
+                  throw new Error('file_busy');
                 publish();
               });
             },
@@ -387,9 +405,9 @@ export function createWorkerRunner(options: WorkerOptions) {
         if (held && publicationFence && options.mediaProtection) {
           const observed = await options.mediaProtection.inspect(finalIntent.fileKey);
           await held.validate();
-          options.mediaProtection.publications.recordMediaPublication(
-            publicationFence,
-            observed.digest,
+          const { publications } = options.mediaProtection;
+          await persist(() =>
+            publications.recordMediaPublication(publicationFence, observed.digest),
           );
         }
         checkpoint('published');
@@ -401,7 +419,7 @@ export function createWorkerRunner(options: WorkerOptions) {
         const duplicate =
           finalIntent.disposition === 'duplicate' ||
           (result === 'duplicate_candidate' && !ledger.ownsPublishedFile(item.id, identity));
-        ledger.complete(item.id, duplicate);
+        await persist(() => ledger.complete(item.id, duplicate));
         finalized = true;
         checkpoint('recorded');
       };
@@ -417,13 +435,21 @@ export function createWorkerRunner(options: WorkerOptions) {
       if (crashed) throw error;
       const failure =
         error instanceof Error && failures.has(error.message) ? error.message : 'download_failed';
-      try {
-        options.logger?.({ stage: 'failed', failureCode: failure });
-      } catch {
-        /* Logger isolation. */
-      }
+      const mustWait =
+        publication &&
+        ((error instanceof Error && error.message === 'file_busy') ||
+          transientSqliteContention(error));
+      const report = (event: Record<string, string>) => {
+        try {
+          options.logger?.(event);
+        } catch {
+          /* Logger isolation. */
+        }
+      };
       if (itemId) {
         ledger.assertOwned(itemId);
+        const cancelled =
+          jobId !== undefined && ledger.imports.getJob(jobId)?.cancelRequestedAt !== null;
         // Any uncertainty after intent remains recoverable; never delete a possibly published file.
         const intent = ledger.intent(itemId);
         const definitelyUnpublished =
@@ -433,26 +459,30 @@ export function createWorkerRunner(options: WorkerOptions) {
             throwIfNoEntry: false,
           }) &&
           failure !== 'publish_uncertain';
-        if (!publication || definitelyUnpublished) {
-          cleanup(ledger.stagingKeys(itemId));
-          const cancelled =
-            jobId !== undefined && ledger.imports.getJob(jobId)?.cancelRequestedAt !== null;
-          ledger.finish(itemId, cancelled, failure);
+        if (!publication || (definitelyUnpublished && (!mustWait || cancelled))) {
+          const id = itemId;
+          await cleanup(ledger.stagingKeys(id));
+          await persist(() => ledger.finish(id, cancelled, failure));
           finalized = true;
+          report({ stage: 'failed', failureCode: failure });
+        } else {
+          const id = itemId;
+          await persist(() => ledger.wait(id));
+          report({ stage: 'waiting' });
         }
-      }
+      } else report({ stage: 'failed', failureCode: failure });
       return itemId !== undefined;
     } finally {
       if (timer) clearInterval(timer);
       active = undefined;
       try {
-        if (!crashed && finalized && itemId) cleanup(ledger.stagingKeys(itemId));
+        if (!crashed && finalized && itemId) await cleanup(ledger.stagingKeys(itemId));
       } finally {
         try {
           engineLease?.release?.();
         } finally {
-          ledger.stop();
           busy = false;
+          await persist(() => ledger.stop());
         }
       }
     }
@@ -470,16 +500,18 @@ export function createWorkerRunner(options: WorkerOptions) {
       if (signal.aborted) stop();
       try {
         while (!stopping) {
-          if (!(await runOnce())) {
+          const worked = await deferOnContention(async () => {
+            if (await runOnce()) return true;
             ledger.idle();
-            await delay(50, undefined, { signal }).catch(() => {});
-          }
+            return false;
+          });
+          if (!worked) await delay(50, undefined, { signal }).catch(() => {});
         }
       } finally {
         process.off('SIGTERM', stop);
         signal.removeEventListener('abort', stop);
         await options.idleTask?.close();
-        ledger.stop();
+        await persist(() => ledger.stop());
       }
     },
   };

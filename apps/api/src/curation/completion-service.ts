@@ -18,6 +18,7 @@ import type { MetadataTagSnapshot } from '../metadata/helper-client.js';
 import { createCurationClaimService } from './claim-service.js';
 import { curationSnapshot, reconcileVerifiedSnapshot } from './reconciliation.js';
 import type { CurationScope } from '../storage/curation-repository.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 const fail = (reason: CurationFailureReason, status = 409): never => {
   throw new ApiError(
     status,
@@ -42,6 +43,7 @@ export function createCurationCompletionService(service: SessionService) {
   const repo = q.repository;
   const config = service.options.automation!;
   const db = config.database.connection;
+  const occupancy = createLibraryFileOccupancy(db, config.clock);
   const fence = config.curation!.fence!;
   function requireReview(principal: MetadataPrincipal) {
     if (isTokenPrincipal(principal) && !principal.accessToken.scopes.includes('curation:write'))
@@ -59,14 +61,7 @@ export function createCurationCompletionService(service: SessionService) {
       .prepare('SELECT * FROM curation_claims WHERE id=? AND actor_key=?')
       .get(body.claimId, scope.actorKey);
     if (!own) throw new ApiError(404, 'not_found');
-    if (
-      own.released_at !== null ||
-      Number(own.created_at) > config.clock() ||
-      Number(own.lease_until) <= config.clock() ||
-      own.claim_epoch !==
-        db.prepare('SELECT claim_epoch FROM curation_state WHERE singleton=1').get()!.claim_epoch
-    )
-      fail('claim_expired');
+    if (!occupancy.isLiveClaim(String(own.id))) fail('claim_expired');
     try {
       return claims.assertClaimForMutation(
         scope,
@@ -81,16 +76,10 @@ export function createCurationCompletionService(service: SessionService) {
     }
   }
   function jobs(fileIdentity: string, revision: string, digest: string) {
-    const pending = db
-      .prepare(
-        "SELECT stage FROM metadata_items WHERE file_identity=? AND stage IN ('queued','preparing','backed_up','prepared','file_saved','reflecting','recovery_required') LIMIT 1",
-      )
-      .get(fileIdentity);
+    const [pending] = occupancy.metadataWork(fileIdentity);
     if (pending)
       fail(
-        ['file_saved', 'reflecting'].includes(String(pending.stage))
-          ? 'reflection_pending'
-          : 'pending_job',
+        ['file_saved', 'reflecting'].includes(pending.stage) ? 'reflection_pending' : 'pending_job',
       );
     if (!digest) return null;
     const latest = db
@@ -99,7 +88,7 @@ export function createCurationCompletionService(service: SessionService) {
       )
       .get(fileIdentity);
     if (!latest || latest.stage === 'succeeded') return null;
-    if (['failed', 'conflict'].includes(String(latest.stage))) {
+    if (['failed', 'conflict', 'recovery_required'].includes(String(latest.stage))) {
       if (
         latest.file_saved_at === null &&
         latest.expected_revision === revision &&

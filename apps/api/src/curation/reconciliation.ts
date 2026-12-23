@@ -13,7 +13,7 @@ import {
   createMediaLinkRepository,
 } from '../storage/media-link-repository.js';
 import { validateExistingRelativeKey } from '../imports/policy.js';
-import { isOrganizationAlbumProjectionPending } from '../metadata/organization-album-projection.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function curationSnapshot(snapshot: MetadataTagSnapshot) {
   const scalar = (value: string | null) => value?.normalize('NFC').trim() || null;
@@ -99,6 +99,7 @@ export function createCurationReconciler(options: CurationReconcilerOptions) {
   const links = createMediaLinkRepository(options);
   const linkChanges = createMediaLinkChanges(db);
   const publications = createMediaPublicationLedger(database, options.clock);
+  const occupancy = createLibraryFileOccupancy(db, options.clock);
   return {
     async reconcile(trackRef: string, signal?: AbortSignal): Promise<void> {
       const row = repository.rowFor(trackRef);
@@ -127,12 +128,12 @@ export function createCurationReconciler(options: CurationReconcilerOptions) {
         });
         await fence.withMediaFence(fileIdentity, 'verify', async (held) => {
           const publication = publications.begin(fileIdentity, held.nonce);
-          const activeMetadata = db
-            .prepare(
-              "SELECT i.stage,i.error_code,i.changed_fields_json,e.reflection_json FROM metadata_items i LEFT JOIN metadata_item_evidence e ON e.item_id=i.id WHERE i.file_identity=? AND i.stage IN ('preparing','backed_up','prepared','file_saved','reflecting','recovery_required')",
-            )
-            .all(fileIdentity);
-          if (activeMetadata.some((item) => !isOrganizationAlbumProjectionPending(item))) {
+          // A queued edit has not touched the file yet, so this observation is still sound.
+          if (
+            occupancy
+              .metadataWork(fileIdentity)
+              .some((item) => item.stage !== 'queued' && !item.albumProjectionPending)
+          ) {
             repository.transition(trackRef, { type: 'pending' });
             throw new Error('inventory_pending');
           }

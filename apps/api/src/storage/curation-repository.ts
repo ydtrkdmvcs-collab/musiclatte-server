@@ -23,6 +23,7 @@ import {
   type CurationEvent,
 } from '../curation/state.js';
 import type { ManagementDatabase } from './database.js';
+import { claimIsLive } from './library-file-occupancy.js';
 
 type Row = Record<string, SQLOutputValue>;
 export interface CurationScope {
@@ -159,9 +160,9 @@ export function createCurationRepository(options: {
   function activeClaim(id: string) {
     return db
       .prepare(
-        'SELECT c.* FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id WHERE i.track_ref=? AND c.claim_epoch=? AND c.released_at IS NULL AND c.created_at<=? AND c.lease_until>? ORDER BY c.created_at LIMIT 1',
+        `SELECT c.* FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id WHERE i.track_ref=? AND ${claimIsLive('c')} ORDER BY c.created_at LIMIT 1`,
       )
-      .get(id, epoch(), clock(), clock());
+      .get(id, clock(), clock());
   }
   function get(id: string): CurationTrack | null {
     const row = rowFor(id);

@@ -14,6 +14,7 @@ import {
   chmodSync,
   writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -216,6 +217,21 @@ describe('durable metadata file transaction', () => {
       expect(readFileSync(join(s.musicRoot, 'source.mp3'))).toEqual(bytes);
     },
   );
+  it('should reject a file that carries an extended attribute outside the supported profile', async () => {
+    const s = await fixture();
+    const source = join(s.musicRoot, 'source.mp3');
+    if (process.platform === 'darwin') execFileSync('/usr/bin/xattr', ['-w', 'note', 'x', source]);
+    else
+      execFileSync(python, [
+        '-c',
+        'import os,sys; os.setxattr(sys.argv[1], "user.note", b"x")',
+        source,
+      ]);
+    await expect(s.store.execute(s.input, { onEvent: async () => {} })).rejects.toThrow(
+      'permission_changed',
+    );
+    expect(readFileSync(source)).toEqual(s.original);
+  });
   it('should reject read-only and injected disk-full writes before replacing the original', async () => {
     const s = await fixture();
     chmodSync(join(s.musicRoot, 'source.mp3'), 0o400);

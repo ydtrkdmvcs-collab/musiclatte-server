@@ -205,13 +205,16 @@ def move(request, root_fd):
         close_all(source_dirs, target_dirs)
 
 
-def inspect_optional(request, root_fd, key, strict_portable_names):
-    values = parts(key, strict_portable_names)
-    parent, opened = directory_chain(root_fd, values[:-1], False, True)
+def inspect_optional(request, root_fd, key, target):
+    """Opens each side by the rule the move used: only the exact source name is the source, while a
+    name equivalent to the target is a conflict."""
+    values = parts(key, target)
+    parent, opened = directory_chain(root_fd, values[:-1], False, target)
     if parent is None:
         return None
     try:
-        if not named(parent, values[-1]):
+        exists = named(parent, values[-1]) if target else values[-1] in os.listdir(parent)
+        if not exists:
             return None
         fd, digest, info = open_file(parent, values[-1], request["maxFileBytes"])
         try:

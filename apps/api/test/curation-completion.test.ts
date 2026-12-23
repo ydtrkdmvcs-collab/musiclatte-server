@@ -167,6 +167,46 @@ it('blocks accepted pending work and explicitly verifies unchanged original byte
     await c.cleanup();
   }
 });
+it.each([
+  ['failed_job', 1000],
+  ['pending_job', null],
+])('answers %s for an edit that needs recovery, saved at %s', async (reason, savedAt) => {
+  const c = await completionContext(true);
+  try {
+    const accepted = await c.post(
+      'metadata-jobs',
+      {
+        operationId: randomUUID(),
+        targets: [{ trackId: 'track-1', expectedRevision: c.body.expectedRevision }],
+        patch: { title: { op: 'set', value: 'Saved title' } },
+        automation: {
+          claimId: c.body.claimId,
+          claimGeneration: 1,
+          purpose: 'required_review',
+          sourceNotes: null,
+        },
+        dryRun: false,
+      },
+      c.headers,
+    );
+    expect(accepted.statusCode).toBe(202);
+    c.storage.db.connection
+      .prepare(
+        "UPDATE metadata_items SET stage='recovery_required',error_code=?,file_saved_at=?,result_revision=?,result_digest=?",
+      )
+      .run(
+        savedAt === null ? 'write_uncertain' : 'permission_changed',
+        savedAt,
+        savedAt === null ? null : 'saved',
+        savedAt === null ? null : 'd'.repeat(64),
+      );
+    const completion = await c.post('tracks/track-1/curation/complete', c.body, c.headers);
+    expect(completion.statusCode).toBe(409);
+    expect(completion.json().error.reason).toBe(reason);
+  } finally {
+    await c.cleanup();
+  }
+});
 it('detects an external file change at the final fence validation and never commits a receipt', async () => {
   const c = await completionContext();
   try {

@@ -18,6 +18,7 @@ import {
   type CurationScope,
   type CurationFilter,
 } from '../storage/curation-repository.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 import { createCurationPolicy } from './policy.js';
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function curationErrors<T>(work: () => T): T {
@@ -45,6 +46,7 @@ export function createCurationQueryService(service: SessionService) {
     limits,
   });
   const db = config.database.connection;
+  const occupancy = createLibraryFileOccupancy(db, config.clock);
   async function scope(principal: MetadataPrincipal): Promise<CurationScope> {
     checkMetadataPrincipal(service, principal);
     const context = metadataContext(principal);
@@ -157,16 +159,12 @@ export function createCurationQueryService(service: SessionService) {
         ).toString('base64url');
         const claim = repository.activeClaim(id);
         const track = repository.get(id)!;
-        const activeWork = db
-          .prepare(
-            "SELECT i.id,i.job_id,i.stage FROM metadata_items i JOIN curation_tracks t ON t.file_identity=i.file_identity WHERE t.id=? AND i.stage IN ('queued','preparing','backed_up','prepared','file_saved','reflecting','recovery_required') ORDER BY i.stage_changed_at,i.id LIMIT 100",
-          )
-          .all(id)
-          .map((row) => ({
-            itemId: String(row.id),
-            jobId: String(row.job_id),
-            stage: String(row.stage),
-          }));
+        const fileIdentity = repository.rowFor(id)!.file_identity;
+        const activeWork = fileIdentity
+          ? occupancy
+              .metadataWork(String(fileIdentity))
+              .map(({ itemId, jobId, stage }) => ({ itemId, jobId, stage }))
+          : [];
         return decodeCurationDetail({
           schemaVersion: 1,
           track,

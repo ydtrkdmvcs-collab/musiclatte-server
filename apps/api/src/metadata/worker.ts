@@ -2,6 +2,8 @@ import { metadataErrorCodes, type MetadataErrorCode } from '@musiclatte/contract
 import type { createMetadataRepository, MetadataClaim } from '../storage/metadata-repository.js';
 import type { createMetadataFileStore, FileTransactionInput } from './file-store.js';
 import { classifyMetadataRecovery } from './recovery.js';
+/** The file fence is held for one check or one publication, both short. */
+const fileBusyRetryMs = 2_000;
 export type MetadataWork = ReturnType<ReturnType<typeof createMetadataRepository>['readWork']>;
 export interface MetadataWorkerOptions {
   repository: ReturnType<typeof createMetadataRepository>;
@@ -133,6 +135,10 @@ export function createMetadataWorker(options: MetadataWorkerOptions) {
         // A lost receipt or any failure after publish authorization must be classified under the OS lock.
         if (['prepared', 'file_saved', 'reflecting'].includes(work.stage)) return true;
         const code = error instanceof Error ? error.message : 'write_failed';
+        if (code === 'file_busy' && !claim.recovering && work.stage === 'preparing') {
+          repo.requeue(claim, fileBusyRetryMs);
+          return true;
+        }
         if (code === 'file_busy' || code === 'worker_interrupted') return true;
         const mapped: MetadataErrorCode = metadataErrorCodes.includes(code as MetadataErrorCode)
           ? (code as MetadataErrorCode)

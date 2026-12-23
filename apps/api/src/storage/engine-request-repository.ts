@@ -44,6 +44,14 @@ export function createEngineRequestRepository(options: {
       expiresAt: row.expires_at,
     } as EngineRequest;
   };
+  const claimable = () => {
+    const row = get();
+    return !row ||
+      ['completed', 'failed'].includes(row.status) ||
+      (row.expiresAt !== null && row.expiresAt > now())
+      ? undefined
+      : row;
+  };
   return {
     get,
     request(action: EngineActionRequest['action']) {
@@ -90,15 +98,12 @@ export function createEngineRequestRepository(options: {
       });
     },
     claim() {
+      // The worker asks every second; an empty mailbox must not take the write lock.
+      if (!claimable()) return undefined;
       return database.transaction(() => {
         const at = now();
-        const row = get();
-        if (
-          !row ||
-          ['completed', 'failed'].includes(row.status) ||
-          (row.expiresAt !== null && row.expiresAt > at)
-        )
-          return undefined;
+        const row = claimable();
+        if (!row) return undefined;
         const owner = randomUUID();
         db.prepare(
           "UPDATE engine_requests SET status='running',owner=?,expires_at=? WHERE singleton=1",

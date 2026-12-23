@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { ManagementDatabase } from '../storage/database.js';
-import { isOrganizationAlbumProjectionPending } from './organization-album-projection.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 
 export interface MediaFenceOptions {
   root: string;
@@ -279,49 +279,7 @@ export function createMediaPublicationLedger(database: ManagementDatabase, clock
         );
       });
     },
-    assertAvailable(
-      fileIdentity: string,
-      actorKey?: string,
-      options: { allowOrganizationAlbumProjection?: boolean } = {},
-    ) {
-      if (
-        actorKey !== 'library-file-deletion' &&
-        db
-          .prepare(
-            "SELECT 1 FROM library_file_deletions WHERE file_identity=? AND state='moving' LIMIT 1",
-          )
-          .get(fileIdentity)
-      )
-        throw new Error('file_busy');
-      // Curation must wait for an interrupted P3 publication to classify its journal.
-      // The P3 owner itself (no curation actor) must still be able to recover it.
-      if (
-        actorKey &&
-        db
-          .prepare(
-            "SELECT 1 FROM media_publications p JOIN import_items i ON i.id=p.publication_id WHERE p.file_identity=? AND i.stage='publishing'",
-          )
-          .get(fileIdentity)
-      )
-        throw new Error('file_busy');
-      const activeMetadata = db
-        .prepare(
-          "SELECT i.stage,i.error_code,i.changed_fields_json,e.reflection_json FROM metadata_items i LEFT JOIN metadata_item_evidence e ON e.item_id=i.id WHERE i.file_identity=? AND i.stage IN ('queued','preparing','backed_up','prepared','file_saved','reflecting','recovery_required')",
-        )
-        .all(fileIdentity);
-      if (
-        activeMetadata.length > 0 &&
-        (!options.allowOrganizationAlbumProjection ||
-          activeMetadata.some((item) => !isOrganizationAlbumProjectionPending(item)))
-      )
-        throw new Error('file_busy');
-      const claim = db
-        .prepare(
-          'SELECT c.actor_key FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id JOIN curation_state s ON s.claim_epoch=c.claim_epoch WHERE i.file_identity=? AND c.released_at IS NULL AND c.created_at<=? AND c.lease_until>? LIMIT 1',
-        )
-        .get(fileIdentity, clock(), clock());
-      if (claim && claim.actor_key !== actorKey) throw new Error('file_conflict');
-    },
+    assertAvailable: createLibraryFileOccupancy(db, clock).assertAvailable,
   };
 }
 export async function verifyLockedSnapshot<T>(

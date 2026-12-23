@@ -91,7 +91,10 @@ def permissions(fd):
         libc = ctypes.CDLL(None, use_errno=True)
         libc.flistxattr.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
         libc.flistxattr.restype = ctypes.c_ssize_t
-        if libc.flistxattr(fd, None, 0, 0) != 0:
+        names = ctypes.create_string_buffer(4096)
+        size = libc.flistxattr(fd, names, len(names), 0)
+        # macOS stamps every file a sandboxed process writes and refuses to remove the stamp.
+        if size < 0 or set(names.raw[:size].split(b"\0")) - {b"", b"com.apple.provenance"}:
             fail("permission_changed")
         libc.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
         libc.acl_get_fd_np.restype = ctypes.c_void_p

@@ -50,6 +50,16 @@ opaque revision. A later failure retains the receipt and backup. `reflection_mis
 error while reflecting; `reference_conflict` is recovery_required. A file_saved receipt alone
 never implies successful gonic reflection.
 
+`recovery_required` has two meanings, told apart by the receipt. Without `file_saved_at` the bytes
+on disk are uncertain, so the item keeps occupying the file and no later work on it is claimed.
+With `file_saved_at` the edit is a finished record that needs attention, like a saved `conflict`:
+restore, a new edit, organization, deletion and re-download may use the file, and each checks the
+current digest itself. `storage/library-file-occupancy.ts` owns this rule and the live-claim
+condition for every caller.
+
+An edit that finds the shared file fence held before it has written a backup returns to `queued`
+and is retried after a short delay (`next_reflection_at` holds the time of the next attempt).
+
 The database cannot atomically commit a filesystem rename. Step 04 owns real backup durability,
 candidate validation, OS locking, fsync/replace receipts, and crash recovery. A repository stage
 transition records the caller's verified observation; it is not independent proof of disk or

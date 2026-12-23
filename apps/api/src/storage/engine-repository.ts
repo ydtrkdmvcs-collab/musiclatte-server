@@ -106,6 +106,15 @@ export function createEngineRepository(options: {
     )
       throw new Error('engine_claim_lost');
   };
+  const claimable = (kind: 'check' | 'use') => {
+    const current = get();
+    const at = now();
+    const held = current.operationExpiresAt !== null && current.operationExpiresAt > at;
+    const checked =
+      current.candidateVersion !== null ||
+      (current.lastCheckedAt !== null && at - current.lastCheckedAt < engineCheckIntervalMs);
+    return held || (kind === 'check' && checked) ? null : current;
+  };
   const clearCandidate = 'candidate_version=NULL,candidate_key=NULL,candidate_hash=NULL';
   return {
     get,
@@ -123,16 +132,12 @@ export function createEngineRepository(options: {
       return get();
     },
     claim(kind: 'check' | 'use') {
+      // The worker asks every second; a check that is not due must not take the write lock.
+      if (!claimable(kind)) return null;
       return database.transaction(() => {
         const at = now();
-        const current = get();
-        if (current.operationExpiresAt !== null && current.operationExpiresAt > at) return null;
-        if (
-          kind === 'check' &&
-          (current.candidateVersion !== null ||
-            (current.lastCheckedAt !== null && at - current.lastCheckedAt < engineCheckIntervalMs))
-        )
-          return null;
+        const current = claimable(kind);
+        if (!current) return null;
         const token = randomUUID();
         db.prepare(
           'UPDATE engine_state SET operation_token=?,operation_expires_at=? WHERE singleton=1',

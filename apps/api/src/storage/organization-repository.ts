@@ -16,6 +16,7 @@ import {
 } from '../metadata/organization-state.js';
 import { decodeMetadataReferences, type MetadataReferences } from '../metadata/reference-check.js';
 import { transientSqliteContention } from './sqlite-contention.js';
+import { claimIsLive, metadataInProgress } from './library-file-occupancy.js';
 
 type Row = Record<string, SQLOutputValue>;
 const hex = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -1251,7 +1252,7 @@ export function createOrganizationRepository(options: {
             ? db
                 .prepare(
                   `SELECT 1 WHERE
-                    EXISTS(SELECT 1 FROM metadata_items WHERE media_link_id=? AND stage NOT IN ('succeeded','conflict','failed','recovery_required')) OR
+                    EXISTS(SELECT 1 FROM metadata_items items WHERE items.media_link_id=? AND ${metadataInProgress('items')}) OR
                     EXISTS(SELECT 1 FROM import_items WHERE media_link_id=? AND stage NOT IN ('ready','failed','cancelled','duplicate')) OR
                     EXISTS(SELECT 1 FROM organization_items WHERE media_link_id=? AND stage NOT IN ('succeeded','conflict','failed')) OR
                     EXISTS(SELECT 1 FROM organization_source_locations WHERE media_link_id=?)`,
@@ -1267,9 +1268,7 @@ export function createOrganizationRepository(options: {
                       `SELECT 1 FROM curation_claim_items items
                        JOIN curation_claims claims ON claims.id=items.claim_id
                        WHERE items.track_ref IN (@trackRef,@candidateId)
-                         AND claims.released_at IS NULL
-                         AND claims.created_at<=@currentTime
-                         AND claims.lease_until>@currentTime LIMIT 1`,
+                         AND ${claimIsLive('claims', '@currentTime')} LIMIT 1`,
                     )
                     .get({
                       trackRef,

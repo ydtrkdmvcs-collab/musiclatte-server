@@ -60,10 +60,10 @@ describe('metadata runtime', () => {
     expect(calls).toEqual(['recover', 'organize', 'file', 'reflect']);
   });
   it('recognizes only transient SQLite writer contention for bounded retry', async () => {
-    const { metadataWorkerContention } = await import('../src/metadata-worker-runtime.js');
-    expect(metadataWorkerContention(new Error('database is locked'))).toBe(true);
-    expect(metadataWorkerContention(new Error('database_is_locked'))).toBe(true);
-    expect(metadataWorkerContention(new Error('invalid_metadata'))).toBe(false);
+    const { transientSqliteContention } = await import('../src/storage/sqlite-contention.js');
+    expect(transientSqliteContention(new Error('database is locked'))).toBe(true);
+    expect(transientSqliteContention(new Error('database_is_locked'))).toBe(true);
+    expect(transientSqliteContention(new Error('invalid_metadata'))).toBe(false);
   });
   it('does not let one transient writer collision starve later scheduler owners', async () => {
     const { createMetadataScheduler } = await import('../src/metadata-worker-runtime.js');

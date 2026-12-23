@@ -14,6 +14,12 @@ import {
 import type { ManagementDatabase } from './database.js';
 import { decodeMetadataReferences, type MetadataReferences } from '../metadata/reference-check.js';
 import { isOrganizationAlbumProjectionPending } from '../metadata/organization-album-projection.js';
+import {
+  claimIsLive,
+  createLibraryFileOccupancy,
+  metadataInProgress,
+  metadataUncertain,
+} from './library-file-occupancy.js';
 
 export interface ValidatedMetadataItem {
   id: string;
@@ -278,6 +284,7 @@ export function createMetadataRepository({
 }) {
   const db = database.connection;
   const now = () => integer(clock());
+  const occupancy = createLibraryFileOccupancy(db, now);
   const readItem = (id: string) => db.prepare('SELECT * FROM metadata_items WHERE id=?').get(id);
   const project = (row: Record<string, unknown>) =>
     publicItem(
@@ -390,7 +397,7 @@ export function createMetadataRepository({
         if (
           !db
             .prepare(
-              'SELECT 1 FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id JOIN curation_state s ON s.claim_epoch=c.claim_epoch WHERE c.id=? AND c.actor_key=? AND c.generation=? AND c.released_at IS NULL AND c.created_at<=? AND c.lease_until>? AND i.file_identity=? AND i.binding_revision=? AND i.expected_revision=?',
+              `SELECT 1 FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id WHERE c.id=? AND c.actor_key=? AND c.generation=? AND ${claimIsLive('c')} AND i.file_identity=? AND i.binding_revision=? AND i.expected_revision=?`,
             )
             .get(
               auth.claimId,
@@ -409,15 +416,11 @@ export function createMetadataRepository({
       if (
         item.actorSessionId &&
         !input.curationAuthorization &&
-        db
-          .prepare(
-            'SELECT 1 FROM curation_claim_items i JOIN curation_claims c ON c.id=i.claim_id JOIN curation_state s ON s.claim_epoch=c.claim_epoch WHERE i.file_identity=? AND c.released_at IS NULL AND c.created_at<=? AND c.lease_until>? LIMIT 1',
-          )
-          .get(item.fileIdentity, timestamp, timestamp)
+        occupancy.liveClaim(item.fileIdentity)
       )
         throw new Error('conflict');
       const changedFields = Object.keys(item.patch);
-      if (item.patch.cover?.op === 'set') {
+      if (item.patch.cover?.op === 'set' || item.patch.cover?.op === 'replaceAll') {
         const uploadId = item.patch.cover.uploadId;
         const upload = db
           .prepare(
@@ -574,6 +577,29 @@ export function createMetadataRepository({
         db.prepare(
           'UPDATE metadata_attempts SET finished_at=?,error_code=? WHERE item_id=? AND generation=?',
         ).run(at, row.error_code ?? null, claim.itemId, claim.generation);
+        db.prepare('DELETE FROM metadata_file_locks WHERE item_id=?').run(claim.itemId);
+      });
+    },
+    /** Returns untouched work to the queue; the file was in use before anything was written. */
+    requeue(claim: MetadataClaim, delayMs: number) {
+      database.transaction(() => {
+        const row = owned(claim);
+        if (
+          row.stage !== 'preparing' ||
+          !Number.isSafeInteger(delayMs) ||
+          delayMs < 1 ||
+          db.prepare('SELECT 1 FROM metadata_backups WHERE item_id=?').get(claim.itemId)
+        )
+          throw new Error('conflict');
+        const at = now();
+        db.prepare(
+          "UPDATE metadata_items SET stage='queued',stage_changed_at=?,next_reflection_at=? WHERE id=?",
+        ).run(at, at + delayMs, claim.itemId);
+        db.prepare(
+          'UPDATE metadata_attempts SET finished_at=? WHERE item_id=? AND generation=?',
+        ).run(at, claim.itemId, claim.generation);
+        // The user may change stars or playlists while the edit waits; the next attempt reads them again.
+        db.prepare('DELETE FROM metadata_item_evidence WHERE item_id=?').run(claim.itemId);
         db.prepare('DELETE FROM metadata_file_locks WHERE item_id=?').run(claim.itemId);
       });
     },
@@ -923,7 +949,7 @@ export function createMetadataRepository({
         const timestamp = now();
         const row = db
           .prepare(
-            `SELECT i.* FROM metadata_items i LEFT JOIN metadata_file_locks l ON l.file_identity=i.file_identity WHERE i.stage IN ('queued','preparing','backed_up','prepared','file_saved','reflecting') AND (?=0 OR i.stage IN ('file_saved','reflecting')) AND (i.stage NOT IN ('file_saved','reflecting') OR i.next_reflection_at<=?) AND (?=0 OR i.stage IN ('preparing','backed_up','prepared')) AND (?=0 OR i.stage NOT IN ('file_saved','reflecting')) AND NOT EXISTS (SELECT 1 FROM metadata_items blocked WHERE blocked.file_identity=i.file_identity AND blocked.stage='recovery_required') AND (l.file_identity IS NULL OR (l.item_id=i.id AND l.expires_at<=?)) ORDER BY CASE WHEN i.stage='queued' THEN 1 ELSE 0 END,CASE WHEN i.stage IN ('file_saved','reflecting') THEN i.next_reflection_at ELSE 0 END,i.stage_changed_at,i.id LIMIT 1`,
+            `SELECT i.* FROM metadata_items i LEFT JOIN metadata_file_locks l ON l.file_identity=i.file_identity WHERE ${metadataInProgress('i')} AND (?=0 OR i.stage IN ('file_saved','reflecting')) AND (i.stage NOT IN ('queued','file_saved','reflecting') OR i.next_reflection_at<=?) AND (?=0 OR i.stage IN ('preparing','backed_up','prepared')) AND (?=0 OR i.stage NOT IN ('file_saved','reflecting')) AND NOT EXISTS (SELECT 1 FROM metadata_items blocked WHERE blocked.file_identity=i.file_identity AND ${metadataUncertain('blocked')}) AND (i.stage!='queued' OR NOT EXISTS (SELECT 1 FROM metadata_items older WHERE older.file_identity=i.file_identity AND older.stage='queued' AND older.rowid<i.rowid)) AND (l.file_identity IS NULL OR (l.item_id=i.id AND l.expires_at<=?)) ORDER BY CASE WHEN i.stage='queued' THEN 1 ELSE 0 END,CASE WHEN i.stage IN ('file_saved','reflecting') THEN i.next_reflection_at ELSE 0 END,i.stage_changed_at,i.id LIMIT 1`,
           )
           .get(
             input.reflectionOnly ? 1 : 0,

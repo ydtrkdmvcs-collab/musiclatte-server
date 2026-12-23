@@ -131,7 +131,10 @@ export function createDownloader(options: {
       engine: Engine,
       stagingKey: string,
       signal: AbortSignal,
-      stage: (stage: 'downloading' | 'postprocessing', metadata?: SourceMetadata) => void,
+      stage: (
+        stage: 'downloading' | 'postprocessing',
+        metadata?: SourceMetadata,
+      ) => void | Promise<void>,
     ) {
       if (!/^[A-Za-z0-9_-]{11}$/.test(sourceId)) throw new Error('invalid_metadata');
       const cwd = join(options.stagingRoot, stagingKey);
@@ -153,7 +156,7 @@ export function createDownloader(options: {
         ),
         sourceId,
       );
-      stage('downloading', metadata);
+      await stage('downloading', metadata);
       const output = await execute(
         engine.executable,
         [
@@ -183,7 +186,7 @@ export function createDownloader(options: {
         cwd,
         signal,
       );
-      stage('postprocessing');
+      await stage('postprocessing');
       const lines = output.trim().split('\n');
       if (lines.length !== 1 || json(lines[0]!) !== join(cwd, 'audio.mp3'))
         throw new Error('invalid_media');

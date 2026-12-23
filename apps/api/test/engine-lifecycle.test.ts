@@ -92,6 +92,43 @@ describe('managed engine lifecycle', () => {
     expect(await s.provider.checkDue()).toBe(false);
     expect(s.state().lastCheckedAt).toBe(1000 + 10 * engineCheckIntervalMs);
   });
+  it('should activate a candidate while another process holds the database for a moment', async () => {
+    const s = await makeSUT();
+    await s.provider.checkDue();
+    const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+    try {
+      other.exec('BEGIN IMMEDIATE');
+      setTimeout(() => other.exec('COMMIT'), 300);
+      const lease = await s.provider.acquire('abcdefghijk');
+      expect(lease.version).toBe('nightly-2');
+      expect(s.c.engines.get()).toMatchObject({ activeVersion: 'nightly-2', status: 'active' });
+      expect(s.c.engines.claim('use')).not.toBeNull();
+    } finally {
+      other.close();
+    }
+  });
+
+  it('should use the current engine when the candidate is gone once the lock is free', async () => {
+    const s = await makeSUT();
+    await s.provider.checkDue();
+    const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+    try {
+      other.exec('BEGIN IMMEDIATE');
+      setTimeout(() => {
+        other.exec(
+          "UPDATE engine_state SET status='restored',candidate_key=NULL,candidate_version=NULL,candidate_hash=NULL",
+        );
+        other.exec('COMMIT');
+      }, 300);
+      const lease = await s.provider.acquire('abcdefghijk');
+      expect(lease.version).toBe('nightly-1');
+      expect(s.state()).toMatchObject({ status: 'restored', candidateVersion: null });
+      expect(s.c.engines.claim('use')).not.toBeNull();
+    } finally {
+      other.close();
+    }
+  });
+
   /** Candidate preparation never writes the active file, and only a real source probe activates. */
   it('should persist a candidate across restart and activate only for the next allowed source', async () => {
     const s = await makeSUT();

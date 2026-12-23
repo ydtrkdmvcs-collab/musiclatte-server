@@ -24,6 +24,7 @@ import {
   type PublicationFence,
   type HeldMediaFence,
 } from '../metadata/media-fence.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 import type { CurationScope } from '../storage/curation-repository.js';
 interface PendingClaim {
   pending: true;
@@ -45,11 +46,7 @@ export function createCurationClaimService(service: SessionService) {
     String(
       db.prepare('SELECT claim_epoch FROM curation_state WHERE singleton=1').get()!.claim_epoch,
     );
-  const live = (claim: Record<string, unknown>) =>
-    claim.claim_epoch === epoch() &&
-    claim.released_at === null &&
-    Number(claim.created_at) <= config.clock() &&
-    Number(claim.lease_until) > config.clock();
+  const { isLiveClaim: live } = createLibraryFileOccupancy(db, config.clock);
   function requirePurpose(
     principal: MetadataPrincipal,
     purpose: ClaimPurpose,
@@ -296,7 +293,7 @@ export function createCurationClaimService(service: SessionService) {
       );
       const replay = operation(scope, 'renew:' + id, body.operationId, body);
       if (replay) return decodeCurationClaimRenewed(replay);
-      if (!live(claim) || claim.generation !== body.expectedGeneration)
+      if (!live(String(claim.id)) || claim.generation !== body.expectedGeneration)
         throw new ApiError(409, 'conflict');
       const heldGenerations: PublicationFence[] = [];
       const locks: HeldMediaFence[] = [];
@@ -331,7 +328,7 @@ export function createCurationClaimService(service: SessionService) {
           const replay = operation(scope, 'renew:' + id, body.operationId, body);
           if (replay) return decodeCurationClaimRenewed(replay);
           const fresh = owner(scope, id);
-          if (!live(fresh) || fresh.generation !== body.expectedGeneration)
+          if (!live(String(fresh.id)) || fresh.generation !== body.expectedGeneration)
             throw new ApiError(409, 'conflict');
           locks.forEach((held) => held.assertHeld());
           checkMetadataPrincipal(service, principal);
@@ -385,7 +382,7 @@ export function createCurationClaimService(service: SessionService) {
     ) {
       const claim = owner(scope, id);
       if (
-        !live(claim) ||
+        !live(String(claim.id)) ||
         claim.generation !== generation ||
         claim.purpose !== purpose ||
         fields.some((field) => !(JSON.parse(String(claim.fields_json)) as string[]).includes(field))

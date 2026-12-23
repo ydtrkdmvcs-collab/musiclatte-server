@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createHistoricalStorage,
@@ -55,6 +56,20 @@ describe('durable engine requests', () => {
   }
   afterEach(() => {
     for (const cleanup of cleanups.splice(0)) cleanup();
+  });
+
+  /** The worker asks every second, so an empty mailbox must not wait for or take the write lock. */
+  it('should look for work while another process holds the database', async () => {
+    const s = await makeSUT();
+    s.c.engines.unlock(s.c.engines.claim('check')!);
+    const other = new DatabaseSync(join(s.c.data, 'management.sqlite'));
+    try {
+      other.exec('BEGIN IMMEDIATE');
+      expect(s.repository.claim()).toBeUndefined();
+      expect(s.c.engines.claim('check')).toBeNull();
+    } finally {
+      other.close();
+    }
   });
 
   /** Only a worker consumes the persisted check; concurrent consumers and restart cannot duplicate it. */

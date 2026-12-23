@@ -28,6 +28,7 @@ import { createMetadataProvider, metadataReady } from './provider.js';
 import type { VerifiedMetadataSession as Verified, ResolvedMetadataFile } from './resolver.js';
 import { createMetadataCoverService } from './cover-service.js';
 import { canEditMetadata } from './policy.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 import { createMetadataJobAuthorizer } from '../auth/metadata-job-authorizer.js';
 
 function canonical(value: unknown): unknown {
@@ -44,6 +45,7 @@ export function createMetadataService(service: SessionService) {
   const p = createMetadataProvider(service);
   const { options, identity, hash } = p;
   const db = options.database.connection;
+  const occupancy = createLibraryFileOccupancy(db, options.clock);
   const repository = createMetadataRepository(options);
   const jobAuthorizer = service.options.automation
     ? createMetadataJobAuthorizer(service.options.automation)
@@ -109,14 +111,7 @@ export function createMetadataService(service: SessionService) {
   };
   const resolved = async (v: Verified, target: MetadataTarget, mode: 'edit' | 'restore') => {
     const file = await p.resolver.resolve(v, target.trackId, mode);
-    if (
-      !isTokenPrincipal(v) &&
-      db
-        .prepare(
-          'SELECT 1 FROM curation_claim_items i JOIN curation_claims c ON c.id=i.claim_id JOIN curation_state s ON s.claim_epoch=c.claim_epoch WHERE i.file_identity=? AND c.released_at IS NULL AND c.created_at<=? AND c.lease_until>? LIMIT 1',
-        )
-        .get(file.fileIdentity, options.clock(), options.clock())
-    )
+    if (!isTokenPrincipal(v) && occupancy.liveClaim(file.fileIdentity))
       throw new ApiError(409, 'conflict');
     if (!service.matches(file.fileRevision, target.expectedRevision))
       throw new ApiError(409, 'conflict');
@@ -230,13 +225,7 @@ export function createMetadataService(service: SessionService) {
         };
       const snapshot = await p.helper.read({ key: file.relativeFileKey });
       if (snapshot.fullDigest !== file.inspection.digest) throw new ApiError(409, 'conflict');
-      const claimed =
-        !isTokenPrincipal(v) &&
-        db
-          .prepare(
-            'SELECT 1 FROM curation_claim_items i JOIN curation_claims c ON c.id=i.claim_id JOIN curation_state s ON s.claim_epoch=c.claim_epoch WHERE i.file_identity=? AND c.released_at IS NULL AND c.created_at<=? AND c.lease_until>? LIMIT 1',
-          )
-          .get(file.fileIdentity, options.clock(), options.clock());
+      const claimed = !isTokenPrincipal(v) && occupancy.liveClaim(file.fileIdentity) !== null;
       const editable = file.editable && snapshot.editable && !claimed;
       return decodeMetadataSnapshot({
         schemaVersion: 1,

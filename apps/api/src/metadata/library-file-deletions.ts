@@ -8,7 +8,7 @@ import {
 import type { ManagementDatabase } from '../storage/database.js';
 import { createListeningRepository } from '../storage/listening-repository.js';
 import { createMediaLinkChanges } from '../storage/media-link-repository.js';
-import { createMediaPublicationLedger } from './media-fence.js';
+import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 
 interface DeletionJob {
   id: string;
@@ -36,7 +36,7 @@ export function createLibraryFileDeletions(options: {
   clock(): number;
 }) {
   const db = options.database.connection;
-  const ledger = createMediaPublicationLedger(options.database, options.clock);
+  const occupancy = createLibraryFileOccupancy(db, options.clock);
   const listening = createListeningRepository(options);
   const links = createMediaLinkChanges(db);
   function binding(job: DeletionJob) {
@@ -51,23 +51,6 @@ export function createLibraryFileDeletions(options: {
     )
       throw new Error('revision_conflict');
     return row ? String(row.id) : null;
-  }
-  function idle(job: DeletionJob, identity: string) {
-    ledger.assertAvailable(identity, 'library-file-deletion');
-    if (
-      db
-        .prepare(
-          "SELECT 1 FROM organization_items WHERE (source_key=? OR target_key=?) AND stage NOT IN ('failed','succeeded','conflict') LIMIT 1",
-        )
-        .get(job.file_key, job.file_key) ||
-      db
-        .prepare(
-          "SELECT 1 FROM import_publish_intents p JOIN import_items i ON i.id=p.item_id JOIN import_jobs j ON j.id=i.job_id WHERE p.relative_file_key=? AND j.library_id=? AND p.completed_at IS NULL AND i.stage='publishing' LIMIT 1",
-        )
-        .get(job.file_key, job.library_id) ||
-      db.prepare('SELECT 1 FROM media_publications WHERE file_identity=? AND dirty=1').get(identity)
-    )
-      throw new Error('file_busy');
   }
   function finishCapture(job: DeletionJob) {
     options.database.transaction(() => {
@@ -185,11 +168,12 @@ export function createLibraryFileDeletions(options: {
         ).run(link, job.id);
       });
     },
-    assertIdle: idle,
+    assertIdle: (job: DeletionJob, identity: string) =>
+      occupancy.assertDeletable(identity, job.library_id, job.file_key),
     reserveCapture(job: DeletionJob, identity: string): DeletionJob {
       const reservation = options.database.transaction(() => {
         const link = binding(job);
-        idle(job, identity);
+        occupancy.assertDeletable(identity, job.library_id, job.file_key);
         if (job.state === 'capturing') {
           const cutoff = Number(
             db
