@@ -12,7 +12,6 @@ import { describe, expect, it } from 'vitest';
 import {
   checkpointId3ReferenceRestore,
   createId3ReferenceSnapshot,
-  planId3PlaylistReferenceRestore,
   readId3ReferenceSnapshot,
   verifyId3ReferenceContext,
 } from '../../tools/id3-organize-reference-guard.js';
@@ -68,19 +67,6 @@ describe('private multi-account ID3 reference guard', () => {
         })(),
       ),
     ).toThrow('client_failed:reference_invalid');
-  });
-
-  it('restores duplicate occurrences in exact order and rejects concurrent edits', () => {
-    expect(planId3PlaylistReferenceRestore(['old', 'B', 'old'], ['B'], 'old', 'new')).toEqual({
-      append: ['new', 'new'],
-      order: [1, 0, 2],
-    });
-    expect(
-      planId3PlaylistReferenceRestore(['old', 'B', 'old'], ['new', 'B', 'new'], 'old', 'new'),
-    ).toEqual({ append: [], order: null });
-    expect(() =>
-      planId3PlaylistReferenceRestore(['old', 'B', 'old'], ['B', 'C'], 'old', 'new'),
-    ).toThrow('client_failed:reference_conflict');
   });
 
   it('keeps an unorganized child reference snapshot bound to its API and PAT', () => {

@@ -10,7 +10,11 @@ import type { FeatureCapability } from '@musiclatte/contracts';
 import { metadataFields } from '@musiclatte/contracts';
 import type { ManagementDatabase } from '../storage/database.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
-import { createMetadataFileAccess } from './file-access.js';
+import {
+  createMetadataFileAccess,
+  identifyMusicRoot,
+  type MusicRootIdentity,
+} from './file-access.js';
 import { createMetadataHelper } from './helper-client.js';
 import { createMetadataFileResolver, type VerifiedMetadataSession } from './resolver.js';
 import { canEditMetadata, type MetadataPolicy } from './policy.js';
@@ -58,15 +62,34 @@ export function metadataCapability(
       : metadataFields.filter((field) => field !== 'cover' && field !== 'lyrics'),
   };
 }
+const musicRoots = new WeakMap<MetadataOptions, MusicRootIdentity>();
+/**
+ * Every service compares the music root with the one that the first provider saw at startup. A
+ * service first used after an unmount would otherwise take the empty mount point for the library
+ * and call its songs missing.
+ */
+function startupMusicRoot(options: MetadataOptions): MusicRootIdentity {
+  const known = musicRoots.get(options);
+  if (known) return known;
+  const seen = identifyMusicRoot(options.runtime.musicRoot);
+  musicRoots.set(options, seen);
+  return seen;
+}
 export function createMetadataProvider(service: SessionService) {
   const options = service.options.metadata;
   if (!options?.policy.enabled) throw new ApiError(403, 'forbidden');
+  try {
+    startupMusicRoot(options);
+  } catch {
+    /* No root yet. The first request that needs it looks again. */
+  }
   let cachedAccess: ReturnType<typeof createMetadataFileAccess> | undefined;
   let cachedResolver: ReturnType<typeof createMetadataFileResolver> | undefined;
   let cachedHelper: ReturnType<typeof createMetadataHelper> | undefined;
   const getAccess = () =>
     (cachedAccess ??= createMetadataFileAccess({
       ...options.runtime,
+      rootIdentity: startupMusicRoot(options),
       helperPath: join(dirname(options.runtime.helperPath), 'file_access.py'),
     }));
   const getResolver = () =>
@@ -115,7 +138,10 @@ export function createMetadataProvider(service: SessionService) {
       return getAccess();
     },
     get helper() {
-      return (cachedHelper ??= createMetadataHelper(options.runtime));
+      return (cachedHelper ??= createMetadataHelper({
+        ...options.runtime,
+        rootIdentity: startupMusicRoot(options),
+      }));
     },
     hash,
     identity,
@@ -130,7 +156,8 @@ export async function metadataErrors<T>(work: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof ApiError) throw error;
     const code = error instanceof Error ? error.message : '';
-    if (['conflict', 'revision_conflict', 'read_unstable'].includes(code))
+    // Only a replaced file can be over the limit, so it is no longer the file that was asked about.
+    if (['conflict', 'revision_conflict', 'read_unstable', 'file_too_large'].includes(code))
       throw new ApiError(409, 'conflict');
     if (
       [

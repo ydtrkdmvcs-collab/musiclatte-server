@@ -21,7 +21,7 @@ import {
   type MetadataPrincipal,
 } from '../auth/metadata-principal.js';
 import type { verifyAccessTokenPrincipal } from '../auth/metadata-principal.js';
-import { createMetadataProvider, metadataReady } from './provider.js';
+import { createMetadataProvider, metadataErrors, metadataReady } from './provider.js';
 import { planOrganizationPath } from './organization-path.js';
 import { createOrganizationRepository } from '../storage/organization-repository.js';
 import { createMetadataJobAuthorizer } from '../auth/metadata-job-authorizer.js';
@@ -155,6 +155,14 @@ export function createOrganizationService(service: SessionService) {
     checkMetadataPrincipal(service, principal);
     return { file, snapshot, plan };
   };
+  /** `submit` refuses a saved edit that gonic shows with other values, unless its album waits. */
+  const isNeverShown = (fileIdentity: string) =>
+    db
+      .prepare(
+        "SELECT i.stage,i.error_code,i.changed_fields_json,e.reflection_json FROM metadata_items i LEFT JOIN metadata_item_evidence e ON e.item_id=i.id WHERE i.file_identity=? AND i.stage='reflecting' AND i.error_code='reflection_mismatch'",
+      )
+      .all(fileIdentity)
+      .some((row) => !isOrganizationAlbumProjectionPending(row));
   const validatedIntent = async (
     principal: Principal,
     body: OrganizationJobRequest,
@@ -163,7 +171,7 @@ export function createOrganizationService(service: SessionService) {
     requestHash: string,
     ids: { id: string; itemId: string },
   ) => {
-    const { file, snapshot, plan } = await inspect(principal, body);
+    const { file, snapshot, plan } = await metadataErrors(() => inspect(principal, body));
     if (plan.status !== expectedStatus) throw new ApiError(422, 'invalid_request');
     const metadataItem = db
       .prepare(
@@ -303,7 +311,7 @@ export function createOrganizationService(service: SessionService) {
     },
     async referenceSnapshot(principal: Principal, body: { trackId: string }, signal?: AbortSignal) {
       available();
-      await provider.resolver.resolve(principal, body.trackId, 'read');
+      await metadataErrors(() => provider.resolver.resolve(principal, body.trackId, 'read'));
       try {
         const references = await captureMetadataReferences(
           principal.upstream,
@@ -336,7 +344,9 @@ export function createOrganizationService(service: SessionService) {
       const succession = lineage.trace(body.trackId, body.newTrackId);
       if (!succession || !principal.allowedLibraries.includes(succession.libraryId))
         throw new ApiError(422, 'invalid_request');
-      const resolved = await provider.resolver.resolve(principal, body.newTrackId, 'read');
+      const resolved = await metadataErrors(() =>
+        provider.resolver.resolve(principal, body.newTrackId, 'read'),
+      );
       if (!succession.holds(resolved)) throw new ApiError(409, 'conflict');
       await revalidateMetadataPrincipal(service, principal);
       try {
@@ -450,7 +460,9 @@ export function createOrganizationService(service: SessionService) {
       return result;
     },
     async preview(principal: Principal, body: OrganizationPreviewRequest) {
-      const { file, plan } = await inspect(principal, body);
+      const { file, plan } = await metadataErrors(() => inspect(principal, body));
+      if (plan.status !== 'error' && isNeverShown(file.fileIdentity))
+        throw new ApiError(409, 'conflict');
       return {
         schemaVersion: 1 as const,
         trackId: file.trackId,

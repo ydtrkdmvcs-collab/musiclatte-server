@@ -57,7 +57,12 @@ and ordinary playlist/favorite routes do not inherit this permission.
   remain caller-visible for explicit selection.
 - `POST /api/v1/metadata-organization/previews` takes one track/revision and
   `id3-managed-v1`. It reads current tags and returns the server-derived current/target keys plus
-  ready, no-op, or a typed path error. It does not create an organization job or move a file.
+  ready, no-op, or a typed path error. It does not create an organization job or move a file. It
+  answers 404 when gonic no longer knows the track or its file is missing, and 409 when the revision
+  or path differs, when the file is over the size limit, or when gonic still shows other values than
+  a saved edit. An edit that waits only for its album is not refused. It answers 422 when the
+  revision matches but the file could not be read as audio, and 503 when the music root was replaced since startup or the file helper gave no
+  answer, because neither says anything about the file.
 - `POST /api/v1/metadata-organization-jobs` requires one succeeded metadata job from the same PAT,
   one stable operation ID, and 1–8 HTTPS evidence entries. Evidence contains only source kind,
   URL, and supported field names; claimed fields must agree with the changed or present result.

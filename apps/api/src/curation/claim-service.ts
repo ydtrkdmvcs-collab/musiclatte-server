@@ -17,7 +17,7 @@ import {
   type MetadataPrincipal,
 } from '../auth/metadata-principal.js';
 import { createCurationQueryService } from './query-service.js';
-import { createMetadataProvider } from '../metadata/provider.js';
+import { createMetadataProvider, metadataErrors } from '../metadata/provider.js';
 import { canEditMetadata } from '../metadata/policy.js';
 import {
   createMediaPublicationLedger,
@@ -312,7 +312,9 @@ export function createCurationClaimService(service: SessionService) {
             const held = await hold(String(item.file_identity));
             locks.push(held);
             const publication = publications.begin(held.fileIdentity, held.nonce);
-            const file = await p.resolver.resolve(principal, String(item.track_id), 'read');
+            const file = await metadataErrors(() =>
+              p.resolver.resolve(principal, String(item.track_id), 'read'),
+            );
             if (
               file.fileIdentity !== held.fileIdentity ||
               file.bindingRevision !== item.binding_revision ||

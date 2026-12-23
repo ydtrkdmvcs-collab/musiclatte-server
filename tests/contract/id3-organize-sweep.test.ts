@@ -332,7 +332,7 @@ describe('unorganized sweep client orchestration', () => {
     };
     await expect(
       runId3OrganizeCommand({ api, tokenFile, stateFile, command: 'sweep-start', fetch: fetcher }),
-    ).rejects.toThrow('Invalid organization response');
+    ).rejects.toThrow('client_failed:response');
     expect(readId3OrganizationSweepJournal(stateFile).state).toBe('capturing');
     await expect(
       runId3OrganizeCommand({ api, tokenFile, stateFile, command: 'sweep-next', fetch: fetcher }),

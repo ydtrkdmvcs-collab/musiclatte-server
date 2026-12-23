@@ -1604,7 +1604,55 @@ it('terminally skips only a freshly verified post-metadata destination conflict'
     resultRevision: 'revision-3',
     serverStage: 'succeeded',
   });
-  const fetcher = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+  const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/metadata-jobs/optional-job'))
+      return Response.json({
+        schemaVersion: 1,
+        job: {
+          id: 'optional-job',
+          libraryId: 'music',
+          createdAt: 1,
+          status: 'succeeded',
+          kind: 'edit',
+          parentJobId: null,
+          items: [
+            {
+              itemId: 'optional-item',
+              originalTrackId: 'old',
+              currentTrackId: 'old',
+              stage: 'succeeded',
+              fileSavedAt: 1,
+              reflectedAt: 1,
+              previousRevision: 'revision-2',
+              resultRevision: 'revision-3',
+              changedFields: ['album'],
+              errorCode: null,
+              recoveryActions: [],
+              restoreAvailable: false,
+            },
+          ],
+        },
+      });
+    if (url.endsWith('/tracks/old/curation'))
+      return Response.json({ schemaVersion: 1, error: { code: 'not_found' } }, { status: 404 });
+    if (url.includes('/metadata-jobs?'))
+      return Response.json({ schemaVersion: 1, jobs: [], nextCursor: null });
+    if (url.endsWith('/metadata-organization/statuses'))
+      return Response.json({
+        schemaVersion: 1,
+        capturedAt: 1,
+        items: [
+          {
+            target: { kind: 'track', trackId: 'old' },
+            state: 'needs_organization',
+            reason: 'never_organized',
+            stage: null,
+            changedAt: null,
+          },
+        ],
+      });
+    expect(url).toMatch(/\/metadata-organization\/previews$/);
     expect(init?.method).toBe('POST');
     expect(JSON.parse(String(init?.body))).toEqual({
       trackId: 'old',

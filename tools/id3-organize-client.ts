@@ -3,20 +3,8 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import * as contracts from '@musiclatte/contracts';
 import {
-  decodeAutomationDryRun,
-  decodeAutomationJobResponse,
-  decodeCurationClaimResult,
-  decodeMetadataCoverUpload,
-  decodeMetadataJob,
-  decodeMetadataPreview,
-  decodeMetadataSnapshot,
-  decodeOrganizationCandidates,
-  decodeOrganizationJobResponse,
-  decodeOrganizationPreview,
-  decodeOrganizationSelection,
-  decodeOrganizationStatusResponse,
-  decodeUnorganizedSelectionPage,
   metadataFields,
   organizationEvidenceKinds,
   type MetadataField,
@@ -25,25 +13,44 @@ import {
   type OrganizationSourceEvidence,
 } from '@musiclatte/contracts';
 import {
+  blockId3OrganizationBatchItem,
   checkpointId3OrganizationBatch,
-  completeId3OrganizationBatchAcceptedSharedItem,
   completeDeletedId3OrganizationDuplicate,
   completeId3OrganizationBatchSharedItem,
   createId3OrganizationBatchJournal,
   finalizeId3OrganizationSweepItem,
   id3OrganizationBatchBinding,
-  id3OrganizationFinalMetadataBinding,
-  id3OrganizationMetadataBinding,
-  id3OrganizationMetadataStatusBinding,
-  id3OrganizationPendingMetadataBinding,
   id3OrganizationBatchStatus,
   nextId3OrganizationBatchItem,
-  recordId3OrganizationBatchFailure,
   reopenId3OrganizationSkippedItem,
+  reopenNeedsId3Read,
   skipId3OrganizationBatchDestinationConflict,
   skipId3OrganizationBatchItem,
+  stopId3OrganizationBatch,
   verifyId3OrganizationBatchContext,
+  type Id3OrganizationBatchCheckpoint,
 } from './id3-organize-batch-journal.js';
+import {
+  canStillEditId3File,
+  canStillMoveId3File,
+  id3MetadataJobEnded,
+  id3OrganizationJobEnded,
+  planId3Block,
+  planId3CoverUpload,
+  planId3CurrentTrack,
+  planId3DeletedDuplicate,
+  planId3DestinationConflict,
+  planId3MetadataRecovery,
+  planId3MetadataStatus,
+  planId3MetadataSubmit,
+  planId3Organization,
+  planId3OrganizationStatus,
+  planId3SharedSuccessor,
+  planId3Skip,
+  planId3TargetReplacement,
+  type Id3OrganizationBatchItem,
+  type Id3OrganizationMetadataStepKind,
+} from './id3-organize-item-progress.js';
 import {
   appendId3OrganizationSweepPage,
   blockId3OrganizationSweep,
@@ -105,6 +112,7 @@ export interface Id3OrganizeCommandOptions {
     | 'batch-start'
     | 'batch-next'
     | 'batch-skip'
+    | 'batch-block'
     | 'batch-reopen-skipped'
     | 'batch-skip-destination-conflict'
     | 'batch-status'
@@ -146,6 +154,30 @@ export interface Id3OrganizeCommandOptions {
 function fail(code: string): never {
   throw new Error(`client_failed:${code}`);
 }
+/** A response that breaks its contract is a response failure, not an unknown one. */
+const response =
+  <T>(decode: (value: unknown) => T) =>
+  (value: unknown): T => {
+    try {
+      return decode(value);
+    } catch {
+      return fail('response');
+    }
+  };
+const decodeAutomationJobResponse = response(contracts.decodeAutomationJobResponse);
+const decodeCurationDetail = response(contracts.decodeCurationDetail);
+const decodeCurationClaimResult = response(contracts.decodeCurationClaimResult);
+const decodeMetadataCoverUpload = response(contracts.decodeMetadataCoverUpload);
+const decodeMetadataJob = response(contracts.decodeMetadataJob);
+const decodeMetadataPreview = response(contracts.decodeMetadataPreview);
+const decodeMetadataSnapshot = response(contracts.decodeMetadataSnapshot);
+const decodeOrganizationCandidates = response(contracts.decodeOrganizationCandidates);
+const decodeOrganizationJobResponse = response(contracts.decodeOrganizationJobResponse);
+const decodeOrganizationPreview = response(contracts.decodeOrganizationPreview);
+const decodeOrganizationSelection = response(contracts.decodeOrganizationSelection);
+const decodeOrganizationStatusResponse = response(contracts.decodeOrganizationStatusResponse);
+const decodeUnorganizedSelectionPage = response(contracts.decodeUnorganizedSelectionPage);
+
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const exact = (value: Record<string, unknown>, keys: readonly string[]) =>
@@ -340,6 +372,42 @@ function metadataJobItem(job: ReturnType<typeof decodeMetadataJob>, trackId: str
   return matches[0]!;
 }
 
+/** A refusal that the caller asked for with `expected`, instead of the endpoint's own response. */
+const refusedBody = (value: unknown): value is { error: Record<string, unknown> } =>
+  object(value) && object(value.error);
+const refusedAs = (value: unknown, code: contracts.ApiErrorCode) =>
+  refusedBody(value) && value.error.code === code;
+
+function decodeMetadataJobList(value: unknown) {
+  if (
+    !object(value) ||
+    value.schemaVersion !== 1 ||
+    !Array.isArray(value.jobs) ||
+    !(value.nextCursor === null || text(value.nextCursor, 4096))
+  )
+    fail('response');
+  return { jobs: value.jobs.map(decodeMetadataJob), nextCursor: value.nextCursor };
+}
+
+const metadataCheckpoint = (
+  step: Id3OrganizationMetadataStepKind,
+  jobId: string,
+  item: ReturnType<typeof metadataJobItem>,
+) => ({
+  kind: 'metadata' as const,
+  step,
+  jobId,
+  resultRevision: item.resultRevision,
+  serverStage: item.stage,
+  currentTrackId: item.currentTrackId,
+});
+const organizationCheckpoint = (job: OrganizationJob) => ({
+  kind: 'organization' as const,
+  jobId: job.id,
+  newTrackId: job.newTrackId,
+  serverStage: job.stage,
+});
+
 function required(value: string | undefined, code: string): string {
   if (!text(value, 4096)) fail(code);
   return value;
@@ -371,9 +439,9 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
   const headers = { authorization: `Bearer ${token}` };
   const stopBoundBatch = (code: string) => {
     if (options.stateFile && options.trackId)
-      recordId3OrganizationBatchFailure(options.stateFile, options.trackId, code);
+      stopId3OrganizationBatch(options.stateFile, options.trackId, code);
   };
-  const call = async (
+  const send = async (
     path: string,
     init: RequestInit = {},
     expected: readonly number[] = [200],
@@ -402,6 +470,10 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
       else if ([502, 503, 504].includes(response.status)) stopBoundBatch('upstream_unavailable');
       fail(`http_${response.status}`);
     }
+    return response;
+  };
+  const call = async (...request: Parameters<typeof send>) => {
+    const response = await send(...request);
     if (response.status === 204) return undefined;
     try {
       return await response.json();
@@ -425,6 +497,18 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     expectedRevision: required(options.revision, 'target'),
   });
 
+  const requestPreview = (
+    body: { trackId: string; expectedRevision: string },
+    expected: readonly number[],
+  ) =>
+    jsonPost(
+      '/metadata-organization/previews',
+      { ...body, destinationPolicy: 'id3-managed-v1' },
+      expected,
+    );
+  const previewOrganization = async (body: { trackId: string; expectedRevision: string }) =>
+    decodeOrganizationPreview(await requestPreview(body, [200]));
+
   const sweepCall = async (path: string, init: RequestInit = {}) => {
     let response: Response;
     try {
@@ -445,7 +529,13 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
       }
       if (
         typeof code === 'string' &&
-        ['snapshot_expired', 'snapshot_scope_changed', 'selection_too_large'].includes(code)
+        [
+          'snapshot_expired',
+          'snapshot_scope_changed',
+          'snapshot_capacity',
+          'inventory_incomplete',
+          'selection_too_large',
+        ].includes(code)
       )
         fail(code);
       if (response.status === 401) fail('unauthenticated');
@@ -554,7 +644,7 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     const targetItem = nextId3OrganizationSweepItem(stateFile);
     if (!targetItem) return null;
     const childPath = join(dirname(stateFile), targetItem.childFile);
-    if (targetItem.state !== 'pending' || targetItem.hasRecordedJob) {
+    if (!targetItem.needsLiveCheck) {
       const item = nextId3OrganizationBatchItem(childPath);
       return item
         ? { ...item, mediaLinkId: targetItem.mediaLinkId, childFile: targetItem.childFile }
@@ -632,21 +722,19 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
   }
   if (options.command === 'batch-skip') {
     const stateFile = required(options.stateFile, 'state_file');
-    verifyId3OrganizationBatchContext(stateFile, base, token);
-    skipId3OrganizationBatchItem(
-      stateFile,
-      required(options.trackId, 'target'),
-      required(options.skipReason, 'skip_reason'),
-    );
+    const trackId = required(options.trackId, 'target');
+    const reason = required(options.skipReason, 'skip_reason');
+    const item = boundItem(stateFile, trackId);
+    planId3Skip(item);
+    await refuseUnfinishedWork(item);
+    skipId3OrganizationBatchItem(stateFile, trackId, reason);
     return id3OrganizationBatchStatus(stateFile);
   }
   if (options.command === 'batch-reopen-skipped') {
     const stateFile = required(options.stateFile, 'state_file');
     const trackId = required(options.trackId, 'target');
     const journal = verifyId3OrganizationBatchContext(stateFile, base, token);
-    const item = journal.items.find((entry) => entry.trackId === trackId);
-    if (!item) fail('journal_binding');
-    if (item.state === 'skipped') {
+    if (reopenNeedsId3Read(journal, trackId)) {
       const current = decodeMetadataSnapshot(
         await call('/tracks/' + encodeURIComponent(trackId) + '/metadata'),
       );
@@ -668,30 +756,9 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
   if (options.command === 'batch-skip-destination-conflict') {
     const stateFile = required(options.stateFile, 'state_file');
     const trackId = required(options.trackId, 'target');
-    const journal = verifyId3OrganizationBatchContext(stateFile, base, token);
-    if (journal.schemaVersion !== 3 || journal.source.kind !== 'unorganized')
-      fail('journal_binding');
-    const binding = id3OrganizationBatchBinding(stateFile, trackId);
-    const finalMetadata = id3OrganizationFinalMetadataBinding(binding);
-    if (
-      binding.state !== 'metadata_accepted' ||
-      binding.organizationJobId !== null ||
-      binding.newTrackId !== null ||
-      binding.serverStage !== null
-    )
-      fail('journal_binding');
-    const revision = required(finalMetadata.resultRevision ?? undefined, 'revision');
-    const preview = decodeOrganizationPreview(
-      await jsonPost(
-        '/metadata-organization/previews',
-        {
-          trackId,
-          expectedRevision: revision,
-          destinationPolicy: 'id3-managed-v1',
-        },
-        [200],
-      ),
-    );
+    const item = boundItem(stateFile, trackId);
+    const { revision } = planId3DestinationConflict(item);
+    const preview = await previewOrganization({ trackId, expectedRevision: revision });
     if (
       preview.trackId !== trackId ||
       preview.currentRevision !== revision ||
@@ -700,12 +767,53 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
       preview.targetKey !== null
     )
       fail('destination_conflict');
+    await refuseUnfinishedWork(item);
     skipId3OrganizationBatchDestinationConflict(stateFile, trackId);
     return {
       schemaVersion: 1 as const,
       status: 'skipped' as const,
       reason: 'destination_conflict' as const,
     };
+  }
+  if (options.command === 'batch-block') {
+    const stateFile = required(options.stateFile, 'state_file');
+    const trackId = required(options.trackId, 'target');
+    const bound = boundItem(stateFile, trackId);
+    const plan = planId3Block(bound);
+    const block = async (reason: string, checkpoint?: Id3OrganizationBatchCheckpoint) => {
+      await refuseUnfinishedWork(bound);
+      blockId3OrganizationBatchItem(stateFile, trackId, reason, checkpoint);
+      return { schemaVersion: 1 as const, status: 'blocked' as const, reason };
+    };
+    if (plan.check === 'preview') {
+      // A 422 comes after the revision matched: the unchanged file could not be read just now.
+      const found = await requestPreview(
+        { trackId, expectedRevision: plan.revision },
+        [200, 404, 409],
+      );
+      if (refusedBody(found)) return await block(await refusedPreviewReason(trackId, plan, found));
+      const preview = decodeOrganizationPreview(found);
+      if (preview.trackId !== trackId || preview.currentRevision !== plan.revision)
+        fail('response');
+      if (preview.status === 'error') return await block(preview.code);
+      // This preview has just read the file and found it unchanged.
+      if (await isUnconfirmedTooLong(plan.jobId, trackId))
+        return await block('reflection_unavailable');
+      return fail('not_blocked');
+    }
+    if (plan.check === 'metadata') {
+      const { job, item } = await readMetadataJob(plan.target.jobId, trackId);
+      if (!id3MetadataJobEnded(item.stage)) fail('not_blocked');
+      const reason =
+        item.stage === 'recovery_required' ? item.stage : (item.errorCode ?? item.stage);
+      return await block(reason, metadataCheckpoint(plan.step, job.id, item));
+    }
+    const { job } = decodeOrganizationJobResponse(
+      await call('/metadata-organization-jobs/' + encodeURIComponent(plan.jobId)),
+    );
+    if (job.id !== plan.jobId) fail('response');
+    if (!id3OrganizationJobEnded(job.stage)) fail('not_blocked');
+    return await block(job.errorCode ?? job.stage, organizationCheckpoint(job));
   }
   if (options.command === 'batch-status') {
     const stateFile = required(options.stateFile, 'state_file');
@@ -721,25 +829,9 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     const oldTrackId = required(options.trackId, 'target');
     const newTrackId = required(options.newTrackId, 'target');
     const journal = verifyId3OrganizationBatchContext(stateFile, base, token);
-    if (journal.source.kind !== 'favorites') fail('journal_binding');
     const binding = id3OrganizationBatchBinding(stateFile, oldTrackId);
     const acceptedMetadata = options.command === 'batch-reconcile-shared-successor';
-    if (acceptedMetadata) {
-      id3OrganizationFinalMetadataBinding(binding);
-      if (
-        binding.state !== 'metadata_accepted' ||
-        binding.organizationJobId !== null ||
-        binding.newTrackId !== null ||
-        binding.serverStage !== null
-      )
-        fail('journal_binding');
-    } else if (
-      binding.state !== 'researching' ||
-      binding.coverUploadId !== null ||
-      Object.values(binding.metadataSteps).some(({ jobId }) => jobId !== null) ||
-      binding.organizationJobId !== null
-    )
-      fail('journal_binding');
+    planId3SharedSuccessor(binding, journal.source, acceptedMetadata);
     const expectedTitle = options.manifest.metadata.title ?? binding.title;
     const query = new URLSearchParams({ title: expectedTitle });
     const candidates = decodeOrganizationCandidates(
@@ -809,9 +901,7 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
       restored.playlistsRestored !== playlists.length
     )
       fail('reference_conflict');
-    if (acceptedMetadata)
-      completeId3OrganizationBatchAcceptedSharedItem(stateFile, oldTrackId, newTrackId);
-    else completeId3OrganizationBatchSharedItem(stateFile, oldTrackId, newTrackId);
+    completeId3OrganizationBatchSharedItem(stateFile, oldTrackId, newTrackId, acceptedMetadata);
     return { schemaVersion: 1 as const, status: 'succeeded' as const, favoriteRestored: true };
   }
   if (options.command === 'batch-reconcile-deleted-duplicate') {
@@ -820,18 +910,8 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     const oldTrackId = required(options.trackId, 'target');
     const existingTrackId = required(options.newTrackId, 'target');
     const journal = verifyId3OrganizationBatchContext(stateFile, base, token);
-    if (journal.schemaVersion !== 3 || journal.source.kind !== 'unorganized')
-      fail('journal_binding');
     const binding = id3OrganizationBatchBinding(stateFile, oldTrackId);
-    id3OrganizationFinalMetadataBinding(binding);
-    if (
-      binding.state !== 'metadata_accepted' ||
-      binding.organizationJobId !== null ||
-      binding.newTrackId !== null ||
-      binding.serverStage !== null ||
-      existingTrackId === oldTrackId
-    )
-      fail('journal_binding');
+    planId3DeletedDuplicate(binding, journal.source, existingTrackId);
     const references = verifyId3ReferenceContext(
       required(options.referenceFile, 'reference_file'),
       base,
@@ -975,10 +1055,12 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     };
   }
 
-  const batchBinding = () => {
-    if (!options.stateFile) return undefined;
-    verifyId3OrganizationBatchContext(options.stateFile, base, token);
-    return id3OrganizationBatchBinding(options.stateFile, required(options.trackId, 'target'));
+  const batchBinding = () =>
+    options.stateFile
+      ? boundItem(options.stateFile, required(options.trackId, 'target'))
+      : undefined;
+  const recordResult = (trackId: string, checkpoint: Id3OrganizationBatchCheckpoint) => {
+    if (options.stateFile) checkpointId3OrganizationBatch(options.stateFile, trackId, checkpoint);
   };
 
   if (options.command === 'candidates') {
@@ -994,24 +1076,12 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
         '/tracks/' + encodeURIComponent(required(options.trackId, 'target')) + '/metadata',
       ),
     );
-  if (options.command === 'organization-preview')
-    return decodeOrganizationPreview(
-      await jsonPost(
-        '/metadata-organization/previews',
-        { ...target(), destinationPolicy: 'id3-managed-v1' },
-        [200],
-      ),
-    );
+  if (options.command === 'organization-preview') return await previewOrganization(target());
   if (options.command === 'organization-replacement-approve') {
     const binding = batchBinding();
     const replacement = options.replacementManifest;
-    if (
-      !binding ||
-      !replacement ||
-      binding.state !== 'organization_accepted' ||
-      !binding.organizationJobId
-    )
-      fail('journal_binding');
+    if (!binding || !replacement) fail('journal_binding');
+    const plan = planId3TargetReplacement(binding);
     const digest = (filePath: string) =>
       createHash('sha256')
         .update(privateFile(filePath, 4 * 1024 * 1024, 'replacement_evidence'))
@@ -1020,23 +1090,14 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     const referenceSnapshotDigests = replacement.referenceSnapshotPaths.map(digest);
     if (new Set(referenceSnapshotDigests).size !== referenceSnapshotDigests.length)
       fail('replacement_evidence');
-    const operationId =
-      'target-replacement-' +
-      createHash('sha256')
-        .update(
-          JSON.stringify([
-            binding.operations.organization,
-            replacement.displacedTrackId,
-            backupReceiptDigest,
-            referenceSnapshotDigests,
-          ]),
-        )
-        .digest('hex');
+    const operationId = plan.operationId([
+      replacement.displacedTrackId,
+      backupReceiptDigest,
+      referenceSnapshotDigests,
+    ]);
     return decodeOrganizationJobResponse(
       await jsonPost(
-        '/metadata-organization-jobs/' +
-          encodeURIComponent(binding.organizationJobId) +
-          '/target-replacements',
+        '/metadata-organization-jobs/' + encodeURIComponent(plan.jobId) + '/target-replacements',
         {
           operationId,
           displacedTrackId: replacement.displacedTrackId,
@@ -1064,70 +1125,112 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     if (!(image[0] === 0xff && image[1] === 0xd8 && image.at(-2) === 0xff && image.at(-1) === 0xd9))
       fail('cover');
     const binding = batchBinding();
-    const afterRequired =
-      binding?.state === 'metadata_accepted' &&
-      binding.metadataSteps.required.jobId !== null &&
-      binding.metadataSteps.required.serverStage === 'succeeded' &&
-      binding.metadataSteps.required.resultRevision !== null &&
-      binding.metadataSteps.optional.jobId === null &&
-      binding.organizationJobId === null;
-    if (
+    const plan =
       binding &&
-      ((binding.state !== 'researching' && !afterRequired) ||
-        (options.operationId !== undefined && options.operationId !== binding.operations.cover))
-    )
-      fail('journal_binding');
-    const upload = decodeMetadataCoverUpload(
-      await call(
+      planId3CoverUpload(
+        binding,
+        createHash('sha256').update(image).digest('hex'),
+        options.operationId,
+      );
+    const upload = (operationId: string, expected: readonly number[]) =>
+      call(
         '/metadata-covers',
         {
           method: 'POST',
           headers: {
             'content-type': 'image/jpeg',
-            'x-operation-id': binding?.operations.cover ?? options.operationId ?? randomUUID(),
+            'x-operation-id': operationId,
             'x-metadata-library-id': required(options.libraryId, 'library'),
           },
           body: image,
         },
-        [201],
+        expected,
         true,
-      ),
-    );
-    if (binding && options.stateFile)
-      checkpointId3OrganizationBatch(options.stateFile, binding.trackId, {
-        kind: 'cover',
-        uploadId: upload.uploadId,
-      });
-    return upload;
+      );
+    const recorded = binding?.coverUploadId;
+    if (recorded && (await isUploadOf(recorded, image)))
+      return {
+        schemaVersion: 1 as const,
+        uploadId: recorded,
+        libraryId: required(options.libraryId, 'library'),
+        mimeType: 'image/jpeg' as const,
+        size: image.length,
+        previewUrl: '/api/v1/metadata-covers/' + encodeURIComponent(recorded),
+      };
+    const operationId = plan?.operationId ?? options.operationId ?? randomUUID();
+    let answer = await upload(operationId, plan ? [201, 404] : [201]);
+    if (plan && refusedBody(answer)) answer = await upload(plan.renewedOperationId, [201]);
+    const uploaded = decodeMetadataCoverUpload(answer);
+    if (binding) recordResult(binding.trackId, { kind: 'cover', uploadId: uploaded.uploadId });
+    return uploaded;
   }
   if (options.command === 'metadata-submit') {
-    if (!options.manifest) fail('manifest');
-    const patch = patchFor(options.manifest, options.coverUploadId);
+    const manifest = options.manifest;
+    if (!manifest) fail('manifest');
+    const patch = patchFor(manifest, options.coverUploadId);
     const fields = Object.keys(patch) as MetadataField[];
     const requiredFields = fields.filter((field) => ['title', 'artist'].includes(field));
     const optionalFields = fields.filter((field) => !['title', 'artist'].includes(field));
     if (requiredFields.length && optionalFields.length) fail('mixed_claim_purpose');
     const purpose = requiredFields.length ? 'required_review' : 'optional_enrichment';
     const binding = batchBinding();
-    const metadataStep = requiredFields.length ? 'required' : 'optional';
-    const metadataBinding = binding
-      ? id3OrganizationMetadataBinding(binding, metadataStep)
-      : undefined;
-    if (
+    const step: Id3OrganizationMetadataStepKind = requiredFields.length ? 'required' : 'optional';
+    const plan =
       binding &&
-      (!['researching', 'metadata_accepted'].includes(binding.state) ||
-        (options.operationId !== undefined &&
-          options.operationId !== metadataBinding?.operationId) ||
-        (options.manifest.cover !== undefined &&
-          (binding.coverUploadId === null || binding.coverUploadId !== options.coverUploadId)))
-    )
-      fail('journal_binding');
-    const requiredRevisionMismatch =
-      binding &&
-      metadataStep === 'optional' &&
-      binding.metadataSteps.required.jobId !== null &&
-      options.revision !== binding.metadataSteps.required.resultRevision;
-    if (requiredRevisionMismatch) {
+      planId3MetadataSubmit(binding, {
+        step,
+        revision: options.revision,
+        hasCover: manifest.cover !== undefined,
+        coverUploadId: options.coverUploadId,
+        operationId: options.operationId,
+      });
+    const operationId = plan?.operationId ?? options.operationId;
+    const submission = (claim: { id: string; generation: number }) => ({
+      operationId: operationId ?? randomUUID(),
+      targets: [target()],
+      patch,
+      automation: {
+        claimId: claim.id,
+        claimGeneration: claim.generation,
+        purpose,
+        sourceNotes: 'Verified source manifest',
+      },
+      dryRun: false,
+      ...(manifest.sourceEvidence[0] ? { sourceReference: manifest.sourceEvidence[0].url } : {}),
+      ...(manifest.cover ? { usageBasis: manifest.cover.usageBasis } : {}),
+    });
+    const checkpointAccepted = async (value: unknown) => {
+      const accepted = decodeAutomationJobResponse(value);
+      if (!accepted.job || accepted.admissionResults[0]?.status !== 'accepted') fail('admission');
+      const replacement = plan?.replacedBy(accepted.job.id);
+      if (binding && replacement) {
+        const { job, item } = await readMetadataJob(replacement, binding.trackId);
+        recordResult(binding.trackId, metadataCheckpoint(step, job.id, item));
+        return { schemaVersion: 1 as const, job };
+      }
+      if (binding)
+        recordResult(
+          binding.trackId,
+          metadataCheckpoint(step, accepted.job.id, metadataJobItem(accepted.job, binding.trackId)),
+        );
+      return accepted;
+    };
+    /**
+     * An earlier run of this operation may already own the file, so its lost response cannot be
+     * replayed under a new claim. A claim ID nobody was issued can only look that job up: the
+     * server admits nothing under it and records nothing.
+     */
+    const recoverAccepted = async () => {
+      if (operationId === undefined) return undefined;
+      const found = await jsonPost(
+        '/metadata-jobs',
+        submission({ id: randomUUID(), generation: 1 }),
+        [202, 409, 422],
+        true,
+      );
+      return object(found) && object(found.job) ? await checkpointAccepted(found) : undefined;
+    };
+    if (binding && plan?.provesRequired) {
       const requiredManifest = options.requiredManifest;
       if (
         !requiredManifest ||
@@ -1140,59 +1243,34 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
       );
       if (
         current.trackId !== binding.trackId ||
-        current.fileRevision !== options.revision ||
         !metadataValuesMatch(requiredManifest.metadata, current.values)
       )
         fail('journal_binding');
+      // The file moved on: only this operation's own accepted job explains it.
+      if (current.fileRevision !== options.revision)
+        return (await recoverAccepted()) ?? fail('journal_binding');
     }
-    const claim = decodeCurationClaimResult(
-      await jsonPost(
-        '/curation-claims',
-        {
-          operationId: randomUUID(),
-          purpose,
-          fields,
-          targets: [target()],
-        },
-        [200],
-        true,
-      ),
+    const requested = await jsonPost(
+      '/curation-claims',
+      { operationId: randomUUID(), purpose, fields, targets: [target()] },
+      [200, 409],
+      true,
     );
-    if (!claim.claimId || claim.results[0]?.status !== 'granted') fail('claim');
+    // 409: this account's own earlier reservation is still live.
+    if (refusedBody(requested)) return (await recoverAccepted()) ?? fail('http_409');
+    const claim = decodeCurationClaimResult(requested);
+    if (!claim.claimId || claim.results[0]?.status !== 'granted')
+      return (await recoverAccepted()) ?? fail('claim');
     const claimId = claim.claimId;
     try {
-      const body = {
-        operationId: metadataBinding?.operationId ?? options.operationId ?? randomUUID(),
-        targets: [target()],
-        patch,
-        automation: {
-          claimId,
-          claimGeneration: claim.generation!,
-          purpose,
-          sourceNotes: 'Verified source manifest',
-        },
-        dryRun: false,
-        ...(options.manifest.sourceEvidence[0]
-          ? { sourceReference: options.manifest.sourceEvidence[0].url }
-          : {}),
-        ...(options.manifest.cover ? { usageBasis: options.manifest.cover.usageBasis } : {}),
-      };
-      const accepted = decodeAutomationJobResponse(
-        await jsonPost('/metadata-jobs', body, [202], true),
+      return await checkpointAccepted(
+        await jsonPost(
+          '/metadata-jobs',
+          submission({ id: claimId, generation: claim.generation! }),
+          [202],
+          true,
+        ),
       );
-      if (!accepted.job || accepted.admissionResults[0]?.status !== 'accepted') fail('admission');
-      if (binding && options.stateFile) {
-        const result = metadataJobItem(accepted.job, binding.trackId);
-        checkpointId3OrganizationBatch(options.stateFile, binding.trackId, {
-          kind: 'metadata',
-          step: metadataStep,
-          jobId: accepted.job.id,
-          resultRevision: result.resultRevision,
-          serverStage: result.stage,
-          currentTrackId: result.currentTrackId,
-        });
-      }
-      return accepted;
     } finally {
       await call(
         '/curation-claims/' + encodeURIComponent(claimId),
@@ -1207,131 +1285,79 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     if (!binding) {
       const jobId = required(options.jobId, 'metadata_job');
       const trackId = required(options.trackId, 'target');
-      const job = decodeMetadataJobDetail(
-        await call('/metadata-jobs/' + encodeURIComponent(jobId)),
-      ).job;
-      if (job.id !== jobId) fail('response');
-      metadataJobItem(job, trackId);
+      const { job } = await readMetadataJob(jobId, trackId);
       return { schemaVersion: 1 as const, job };
     }
-    if (binding.state !== 'metadata_accepted') fail('journal_binding');
-    const status = id3OrganizationMetadataStatusBinding(binding);
-    const response = await call('/metadata-jobs/' + encodeURIComponent(status.target.jobId!));
-    const job = decodeMetadataJobDetail(response).job;
-    if (job.id !== status.target.jobId) fail('response');
-    const result = metadataJobItem(job, binding.trackId);
-    checkpointId3OrganizationBatch(options.stateFile!, binding.trackId, {
-      kind: 'metadata',
-      step: status.step,
-      jobId: job.id,
-      resultRevision: result.resultRevision,
-      serverStage: result.stage,
-      currentTrackId: result.currentTrackId,
-    });
+    const { step, target: accepted } = planId3MetadataStatus(binding);
+    const { job, item } = await readMetadataJob(accepted.jobId, binding.trackId);
+    recordResult(binding.trackId, metadataCheckpoint(step, job.id, item));
     return { schemaVersion: 1 as const, job };
   }
   if (options.command === 'metadata-recheck') {
     const binding = batchBinding();
-    if (!binding || binding.state !== 'metadata_accepted') fail('journal_binding');
-    const pending = id3OrganizationPendingMetadataBinding(binding);
-    const parent = decodeMetadataJobDetail(
-      await call('/metadata-jobs/' + encodeURIComponent(pending.target.jobId!)),
-    );
-    const reflecting = metadataJobItem(parent.job, binding.trackId);
+    if (!binding) fail('journal_binding');
+    const plan = planId3MetadataRecovery(binding);
+    const { job: parent, item: reflecting } = await readMetadataJob(plan.jobId, binding.trackId);
     if (
-      !reflecting ||
       !['file_saved', 'reflecting'].includes(reflecting.stage) ||
       reflecting.fileSavedAt === null ||
       reflecting.resultRevision === null ||
-      reflecting.resultRevision !== pending.target.resultRevision
+      reflecting.resultRevision !== plan.resultRevision
     )
       fail('metadata_recheck');
-    const operationId =
-      'metadata-recheck-' +
-      createHash('sha256')
-        .update(
-          JSON.stringify([
-            pending.step,
-            pending.target.operationId,
-            pending.target.jobId,
-            reflecting.itemId,
-          ]),
-        )
-        .digest('hex');
     const rechecked = decodeMetadataJobDetail(
       await jsonPost(
-        '/metadata-jobs/' + encodeURIComponent(parent.job.id) + '/rechecks',
-        { operationId, itemIds: [reflecting.itemId] },
+        '/metadata-jobs/' + encodeURIComponent(parent.id) + '/rechecks',
+        {
+          operationId: plan.recheckOperationId(reflecting.itemId),
+          itemIds: [reflecting.itemId],
+        },
         [202],
         true,
       ),
     );
-    if (rechecked.job.id !== parent.job.id) fail('response');
-    const result = metadataJobItem(rechecked.job, binding.trackId);
-    checkpointId3OrganizationBatch(options.stateFile!, binding.trackId, {
-      kind: 'metadata',
-      step: pending.step,
-      jobId: rechecked.job.id,
-      resultRevision: result.resultRevision,
-      serverStage: result.stage,
-      currentTrackId: result.currentTrackId,
-    });
+    if (rechecked.job.id !== parent.id) fail('response');
+    recordResult(
+      binding.trackId,
+      metadataCheckpoint(
+        plan.step,
+        rechecked.job.id,
+        metadataJobItem(rechecked.job, binding.trackId),
+      ),
+    );
     return rechecked;
   }
   if (options.command === 'metadata-retry') {
     const binding = batchBinding();
-    if (!binding || binding.state !== 'metadata_accepted') fail('journal_binding');
-    const pending = id3OrganizationPendingMetadataBinding(binding);
-    const parent = decodeMetadataJobDetail(
-      await call('/metadata-jobs/' + encodeURIComponent(pending.target.jobId!)),
-    );
-    const failed = metadataJobItem(parent.job, binding.trackId);
+    if (!binding) fail('journal_binding');
+    const plan = planId3MetadataRecovery(binding);
+    const { job: parent, item: failed } = await readMetadataJob(plan.jobId, binding.trackId);
     if (
-      !failed ||
-      !['failed', 'conflict'].includes(failed.stage) ||
+      !id3OrganizationJobEnded(failed.stage) ||
       failed.fileSavedAt !== null ||
       !failed.recoveryActions.includes('retry')
     )
       fail('metadata_retry');
-    const operationId =
-      'metadata-retry-' +
-      createHash('sha256')
-        .update(JSON.stringify([pending.step, pending.target.operationId, pending.target.jobId]))
-        .digest('hex');
     const retried = decodeMetadataJobDetail(
       await jsonPost(
-        '/metadata-jobs/' + encodeURIComponent(parent.job.id) + '/retries',
+        '/metadata-jobs/' + encodeURIComponent(parent.id) + '/retries',
         {
-          operationId,
+          operationId: plan.retryOperationId,
           items: [{ itemId: failed.itemId, expectedRevision: failed.previousRevision }],
         },
         [202],
         true,
       ),
     );
-    const result = metadataJobItem(retried.job, binding.trackId);
-    checkpointId3OrganizationBatch(options.stateFile!, binding.trackId, {
-      kind: 'metadata',
-      step: pending.step,
-      jobId: retried.job.id,
-      resultRevision: result.resultRevision,
-      serverStage: result.stage,
-      currentTrackId: result.currentTrackId,
-    });
+    recordResult(
+      binding.trackId,
+      metadataCheckpoint(plan.step, retried.job.id, metadataJobItem(retried.job, binding.trackId)),
+    );
     return retried;
   }
   if (options.command === 'organization-submit') {
     const binding = batchBinding();
-    const finalMetadata = binding ? id3OrganizationFinalMetadataBinding(binding) : undefined;
-    if (
-      binding &&
-      (!['metadata_accepted', 'organization_accepted'].includes(binding.state) ||
-        finalMetadata?.jobId !== options.metadataJobId ||
-        finalMetadata?.resultRevision !== options.revision ||
-        (options.operationId !== undefined &&
-          options.operationId !== binding.operations.organization))
-    )
-      fail('journal_binding');
+    const plan = binding && planId3Organization(binding, options, 'submit');
     const evidence = decodeEvidence(options.sourceEvidence ?? options.manifest?.sourceEvidence);
     const accepted = decodeOrganizationJobResponse(
       await jsonPost(
@@ -1339,7 +1365,7 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
         {
           ...target(),
           destinationPolicy: 'id3-managed-v1',
-          operationId: binding?.operations.organization ?? options.operationId ?? randomUUID(),
+          operationId: plan?.operationId ?? options.operationId ?? randomUUID(),
           metadataJobId: required(options.metadataJobId, 'metadata_job'),
           sourceEvidence: evidence,
         },
@@ -1347,44 +1373,19 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
         true,
       ),
     );
-    if (binding && options.stateFile)
-      checkpointId3OrganizationBatch(options.stateFile, binding.trackId, {
-        kind: 'organization',
-        jobId: accepted.job.id,
-        newTrackId: accepted.job.newTrackId,
-        serverStage: accepted.job.stage,
-      });
-    if (!options.poll) return accepted;
-    const completed = {
-      schemaVersion: 1,
-      job: await pollOrganization(accepted.job, options.poll),
+    const record = (job: OrganizationJob) => {
+      if (binding) recordResult(binding.trackId, organizationCheckpoint(job));
     };
-    if (
-      binding &&
-      options.stateFile &&
-      (accepted.job.stage !== completed.job.stage ||
-        accepted.job.newTrackId !== completed.job.newTrackId)
-    )
-      checkpointId3OrganizationBatch(options.stateFile, binding.trackId, {
-        kind: 'organization',
-        jobId: completed.job.id,
-        newTrackId: completed.job.newTrackId,
-        serverStage: completed.job.stage,
-      });
-    return completed;
+    record(accepted.job);
+    if (!options.poll) return accepted;
+    return {
+      schemaVersion: 1,
+      job: await pollOrganization(accepted.job, options.poll, record),
+    };
   }
   if (options.command === 'organization-adopt-no-op') {
     const binding = batchBinding();
-    const finalMetadata = binding ? id3OrganizationFinalMetadataBinding(binding) : undefined;
-    if (
-      binding &&
-      (binding.state !== 'metadata_accepted' ||
-        finalMetadata?.jobId !== options.metadataJobId ||
-        finalMetadata?.resultRevision !== options.revision ||
-        (options.operationId !== undefined &&
-          options.operationId !== binding.operations.organization))
-    )
-      fail('journal_binding');
+    const plan = binding && planId3Organization(binding, options, 'adopt_no_op');
     const evidence = decodeEvidence(options.sourceEvidence ?? options.manifest?.sourceEvidence);
     const adopted = decodeOrganizationJobResponse(
       await jsonPost(
@@ -1392,7 +1393,7 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
         {
           ...target(),
           destinationPolicy: 'id3-managed-v1',
-          operationId: binding?.operations.organization ?? options.operationId ?? randomUUID(),
+          operationId: plan?.operationId ?? options.operationId ?? randomUUID(),
           metadataJobId: required(options.metadataJobId, 'metadata_job'),
           sourceEvidence: evidence,
         },
@@ -1409,34 +1410,26 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
       adopted.job.nextOwner !== null
     )
       fail('response');
-    if (binding && options.stateFile)
-      checkpointId3OrganizationBatch(options.stateFile, binding.trackId, {
-        kind: 'organization',
-        jobId: adopted.job.id,
-        newTrackId: adopted.job.newTrackId,
-        serverStage: adopted.job.stage,
-      });
+    if (binding) recordResult(binding.trackId, organizationCheckpoint(adopted.job));
     return adopted;
   }
   if (options.command === 'status') {
     const binding = batchBinding();
-    if (binding && binding.organizationJobId !== options.jobId) fail('journal_binding');
+    if (binding) planId3OrganizationStatus(binding, options.jobId);
     const first = decodeOrganizationJobResponse(
       await call(
         '/metadata-organization-jobs/' + encodeURIComponent(required(options.jobId, 'job')),
       ),
     );
-    const result = options.poll
-      ? { schemaVersion: 1 as const, job: await pollOrganization(first.job, options.poll) }
-      : first;
-    if (binding && options.stateFile)
-      checkpointId3OrganizationBatch(options.stateFile, binding.trackId, {
-        kind: 'organization',
-        jobId: result.job.id,
-        newTrackId: result.job.newTrackId,
-        serverStage: result.job.stage,
-      });
-    return result;
+    const record = (job: OrganizationJob) => {
+      if (binding) recordResult(binding.trackId, organizationCheckpoint(job));
+    };
+    record(first.job);
+    if (!options.poll) return first;
+    return {
+      schemaVersion: 1 as const,
+      job: await pollOrganization(first.job, options.poll, record),
+    };
   }
   if (options.command === 'retry')
     return decodeOrganizationJobResponse(
@@ -1451,7 +1444,140 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     );
   return fail('command');
 
-  async function pollOrganization(initial: OrganizationJob, poll: PollOptions) {
+  function boundItem(stateFile: string, trackId: string) {
+    verifyId3OrganizationBatchContext(stateFile, base, token);
+    return id3OrganizationBatchBinding(stateFile, trackId);
+  }
+
+  async function readMetadataJob(jobId: string, trackId: string) {
+    const { job } = decodeMetadataJobDetail(
+      await call('/metadata-jobs/' + encodeURIComponent(jobId)),
+    );
+    if (job.id !== jobId) fail('response');
+    return { job, item: metadataJobItem(job, trackId) };
+  }
+
+  /**
+   * The one condition for ending a song: no job on the server, whoever submitted it, can still
+   * change its file. A job whose response was lost is recorded by running its own command again.
+   */
+  async function refuseUnfinishedWork(item: Id3OrganizationBatchItem) {
+    const submittedJobId = planId3CurrentTrack(item);
+    const trackId = submittedJobId
+      ? (await readMetadataJob(submittedJobId, item.trackId)).item.currentTrackId
+      : item.trackId;
+    if (await hasUnfinishedEdit(trackId, submittedJobId)) fail('unfinished_work');
+    const { organization } = await readOrganizationStatus(trackId);
+    if (canStillMoveId3File(item, organization)) fail('unfinished_work');
+  }
+
+  async function readOrganizationStatus(trackId: string) {
+    const { capturedAt, items } = decodeOrganizationStatusResponse(
+      await jsonPost(
+        '/metadata-organization/statuses',
+        { schemaVersion: 1, targets: [{ kind: 'track', trackId }] },
+        [200],
+      ),
+    );
+    const organization = items[0];
+    if (
+      items.length !== 1 ||
+      organization?.target.kind !== 'track' ||
+      organization.target.trackId !== trackId
+    )
+      fail('response');
+    return { capturedAt, organization };
+  }
+
+  /**
+   * The inventory names every account's work, but only for a file that it can identify. This token's
+   * own jobs, newest first, also show a lost job on a file that the inventory lost sight of.
+   */
+  async function hasUnfinishedEdit(trackId: string, submittedJobId: string | null) {
+    const curation = await call(
+      '/tracks/' + encodeURIComponent(trackId) + '/curation',
+      {},
+      [200, 404, 409],
+    );
+    if (
+      !refusedBody(curation) &&
+      decodeCurationDetail(curation).activeWork.some(({ stage }) => canStillEditId3File(stage))
+    )
+      return true;
+    let cursor: string | null = null;
+    do {
+      const query = new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) });
+      const page = decodeMetadataJobList(await call('/metadata-jobs?' + query.toString()));
+      const edits = page.jobs
+        .flatMap((job) => job.items)
+        .filter((item) => [item.originalTrackId, item.currentTrackId].includes(trackId));
+      if (edits.some(({ stage }) => canStillEditId3File(stage))) return true;
+      // The server took the recorded job only because the file had no unfinished one before it.
+      if (page.jobs.some(({ id }) => id === submittedJobId)) return false;
+      if (page.nextCursor !== null && page.nextCursor === cursor) fail('response');
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    return false;
+  }
+
+  /**
+   * Whether the server saved this edit at least an hour ago, by its own clock, and still could not
+   * look it up in gonic. Until then a scan or a short outage may explain it.
+   */
+  async function isUnconfirmedTooLong(jobId: string, trackId: string) {
+    const { item } = await readMetadataJob(jobId, trackId);
+    if (item.stage !== 'reflecting' || item.errorCode !== 'reflection_unavailable') return false;
+    const { capturedAt } = await readOrganizationStatus(item.currentTrackId);
+    return item.fileSavedAt !== null && capturedAt - item.fileSavedAt >= 60 * 60 * 1000;
+  }
+
+  /**
+   * Why a refused preview is final. A fresh read shows another revision, or no track at all. When
+   * the read is refused too, the track ID names another file than the one that was edited, or a
+   * file that is not readable audio any more. When only the preview conflicts, gonic was scanned
+   * and still shows other values than the saved file.
+   */
+  async function refusedPreviewReason(
+    trackId: string,
+    { jobId, revision }: { jobId: string; revision: string },
+    refusal: unknown,
+  ) {
+    const conflicts = refusedAs(refusal, 'conflict');
+    const found = await call('/tracks/' + encodeURIComponent(trackId) + '/metadata', {}, [
+      200,
+      404,
+      ...(conflicts ? [409, 422] : []),
+    ]);
+    if (refusedAs(found, 'conflict') || refusedAs(found, 'invalid_request')) return 'file_changed';
+    if (refusedBody(found)) return 'track_missing';
+    const current = decodeMetadataSnapshot(found);
+    if (current.trackId !== trackId) fail('response');
+    if (current.fileRevision !== revision) return 'file_changed';
+    const { item } = await readMetadataJob(jobId, trackId);
+    if (!conflicts || item.stage !== 'reflecting' || item.errorCode !== 'reflection_mismatch')
+      fail('not_blocked');
+    // The server previews a file whose album alone waits, so only a lasting conflict is final.
+    const repeated = await requestPreview({ trackId, expectedRevision: revision }, [200, 409]);
+    return refusedAs(repeated, 'conflict') ? 'reflection_mismatch' : fail('not_blocked');
+  }
+
+  /** Whether the server still has this upload and it is this image, whichever operation made it. */
+  async function isUploadOf(uploadId: string, image: Buffer) {
+    const found = await send(
+      '/metadata-covers/' + encodeURIComponent(uploadId),
+      {},
+      [200, 404],
+      true,
+    );
+    return found.status === 200 && image.equals(Buffer.from(await found.arrayBuffer()));
+  }
+
+  /** Reports each change it sees, so a job that ends in failure is recorded before it throws. */
+  async function pollOrganization(
+    initial: OrganizationJob,
+    poll: PollOptions,
+    record: (job: OrganizationJob) => void,
+  ) {
     if (
       !Number.isSafeInteger(poll.attempts) ||
       poll.attempts < 1 ||
@@ -1465,29 +1591,38 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     )
       fail('poll');
     let job = initial;
+    const observe = (next: OrganizationJob) => {
+      const changed = next.stage !== job.stage || next.newTrackId !== job.newTrackId;
+      job = next;
+      if (changed) record(job);
+    };
     const retriedOwners = new Set<string>();
     for (let attempt = 0; attempt < poll.attempts; attempt++) {
       if (job.stage === 'succeeded') return job;
-      if (['failed', 'conflict'].includes(job.stage)) fail('job_terminal');
+      if (id3OrganizationJobEnded(job.stage)) fail('job_terminal');
       if (job.stage === 'recovery_required') {
         if (!job.nextOwner) fail('recovery_required');
         if (!retriedOwners.has(job.nextOwner)) {
           if (retriedOwners.size >= poll.recoveryRetries) fail('recovery_required');
           retriedOwners.add(job.nextOwner);
-          job = decodeOrganizationJobResponse(
-            await jsonPost(
-              '/metadata-organization-jobs/' + encodeURIComponent(job.id) + '/retries',
-              { operationId: randomUUID() },
-              [202],
-              true,
-            ),
-          ).job;
+          observe(
+            decodeOrganizationJobResponse(
+              await jsonPost(
+                '/metadata-organization-jobs/' + encodeURIComponent(job.id) + '/retries',
+                { operationId: randomUUID() },
+                [202],
+                true,
+              ),
+            ).job,
+          );
         }
       }
       await sleep(poll.intervalMs);
-      job = decodeOrganizationJobResponse(
-        await call('/metadata-organization-jobs/' + encodeURIComponent(job.id)),
-      ).job;
+      observe(
+        decodeOrganizationJobResponse(
+          await call('/metadata-organization-jobs/' + encodeURIComponent(job.id)),
+        ).job,
+      );
     }
     return fail('job_timeout');
   }

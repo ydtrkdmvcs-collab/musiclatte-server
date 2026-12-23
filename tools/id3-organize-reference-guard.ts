@@ -120,7 +120,7 @@ export function decodeId3ReferenceSnapshot(input: unknown): Id3ReferenceSnapshot
           'restoredTo',
         ]) ||
         !value(entry.id, 2048) ||
-        !value(entry.name, 255) ||
+        !value(entry.name, 4096) ||
         !value(entry.owner, 2048) ||
         !value(entry.revision, 2048) ||
         !Array.isArray(entry.songIds) ||
@@ -270,41 +270,4 @@ export function checkpointId3ReferenceRestore(
   decodeId3ReferenceSnapshot(snapshot);
   atomicWrite(path, snapshot);
   return snapshot;
-}
-
-const same = <T>(left: readonly T[], right: readonly T[]) =>
-  left.length === right.length && left.every((item, index) => item === right[index]);
-
-function permutation(current: readonly string[], desired: readonly string[]) {
-  const positions = new Map<string, number[]>();
-  current.forEach((id, index) => positions.set(id, [...(positions.get(id) ?? []), index]));
-  return desired.map((id) => {
-    const candidates = positions.get(id);
-    if (!candidates?.length) fail('reference_conflict');
-    return candidates!.shift()!;
-  });
-}
-
-export function planId3PlaylistReferenceRestore(
-  baseline: readonly string[],
-  current: readonly string[],
-  oldTrackId: string,
-  newTrackId: string,
-) {
-  const desired = baseline.map((id) => (id === oldTrackId ? newTrackId : id));
-  if (same(current, desired)) return { append: [] as string[], order: null };
-  const withoutOld = baseline.filter((id) => id !== oldTrackId);
-  if (!same(current, withoutOld)) fail('reference_conflict');
-  const append = baseline.filter((id) => id === oldTrackId).map(() => newTrackId);
-  const afterAppend = [...current, ...append];
-  const order = permutation(afterAppend, desired);
-  return {
-    append,
-    order: same(
-      order,
-      order.map((_, index) => index),
-    )
-      ? null
-      : order,
-  };
 }

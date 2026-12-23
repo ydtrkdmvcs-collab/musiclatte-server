@@ -1,6 +1,7 @@
 """Descriptor-relative metadata access. No descriptor numbers cross process boundaries."""
 
 import contextlib
+import errno
 import fcntl
 import re
 import hashlib
@@ -12,6 +13,12 @@ import sys
 
 class FileAccessError(Exception):
     """Only closed error codes are emitted by the command boundary."""
+
+
+def os_failure(error):
+    """Only a path that names no regular file is an unavailable file. The rest is an outage."""
+    absent = error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENXIO)
+    return "file_unavailable" if absent else "helper_unavailable"
 
 
 def segments(key):
@@ -33,16 +40,20 @@ def fingerprint(value):
 @contextlib.contextmanager
 def open_parent(root, key, expected_root):
     if not os.path.isabs(root) or root == "/" or os.path.realpath(root) != root:
-        raise FileAccessError("file_unavailable")
+        raise FileAccessError("helper_unavailable")
     parts = segments(key)
     opened = []
     chain = []
     try:
-        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # A root that is gone or replaced says nothing about the files that it had.
+        try:
+            root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            raise FileAccessError("helper_unavailable") from error
         opened.append(root_fd)
         root_stat = os.fstat(root_fd)
         if (str(root_stat.st_dev), str(root_stat.st_ino)) != (expected_root["device"], expected_root["inode"]):
-            raise FileAccessError("file_unavailable")
+            raise FileAccessError("helper_unavailable")
         parent = root_fd
         for part in parts[:-1]:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
@@ -50,9 +61,12 @@ def open_parent(root, key, expected_root):
             chain.append((parent, part, child))
             parent = child
         def verify_location():
-            current_root = os.stat(root, follow_symlinks=False)
+            try:
+                current_root = os.stat(root, follow_symlinks=False)
+            except OSError as error:
+                raise FileAccessError("helper_unavailable") from error
             if (current_root.st_dev, current_root.st_ino) != (root_stat.st_dev, root_stat.st_ino):
-                raise FileAccessError("file_unavailable")
+                raise FileAccessError("helper_unavailable")
             for directory, name, descriptor in chain:
                 linked = os.stat(name, dir_fd=directory, follow_symlinks=False)
                 actual = os.fstat(descriptor)
@@ -217,7 +231,7 @@ def main():
             raise FileAccessError("helper_unavailable")
         payload = sys.stdin.buffer.read(16385)
         if len(payload) > 16384:
-            raise FileAccessError("file_unavailable")
+            raise FileAccessError("helper_unavailable")
         request = json.loads(payload)
         if set(request) == {"root", "key", "rootIdentity", "operation"} and request["operation"] == "identity":
             with open_media(request["root"], request["key"], request["rootIdentity"]) as (fd, _, _, verify):
@@ -230,11 +244,13 @@ def main():
         elif set(request) == {"root", "key", "rootIdentity", "maxFileBytes"}:
             result = inspect(request)
         else:
-            raise FileAccessError("file_unavailable")
+            raise FileAccessError("helper_unavailable")
     except FileAccessError as error:
         result = {"error": str(error)}
+    except OSError as error:
+        result = {"error": os_failure(error)}
     except Exception:
-        result = {"error": "file_unavailable"}
+        result = {"error": "helper_unavailable"}
     sys.stdout.write(json.dumps(result, separators=(",", ":")))
 
 

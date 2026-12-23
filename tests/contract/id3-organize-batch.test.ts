@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runId3OrganizeCommand } from '../../tools/id3-organize-client.js';
+import { planId3Organization } from '../../tools/id3-organize-item-progress.js';
 
 async function batchModule() {
   return import('../../tools/id3-organize-batch-journal.js').catch(() => ({}));
@@ -606,8 +607,8 @@ describe('private ID3 organization batch journal', () => {
     'leaves a valid checkpoint after a %s interruption',
     async (crashAt) => {
       const module = await batchModule();
-      expect(module).toHaveProperty('advanceId3OrganizationBatch');
-      if (!('advanceId3OrganizationBatch' in module)) return;
+      expect(module).toHaveProperty('nextId3OrganizationBatchItem');
+      if (!('nextId3OrganizationBatchItem' in module)) return;
       const { stateFile } = paths();
       const initial = module.createId3OrganizationBatchJournal({
         path: stateFile,
@@ -615,9 +616,9 @@ describe('private ID3 organization batch journal', () => {
         token: 'mlpat_' + 'x'.repeat(48),
         selection,
       });
-      expect(() =>
-        module.advanceId3OrganizationBatch(stateFile, 'A', 'researching', { crashAt }),
-      ).toThrow(`client_failed:injected_${crashAt}`);
+      expect(() => module.nextId3OrganizationBatchItem(stateFile, { crashAt })).toThrow(
+        `client_failed:injected_${crashAt}`,
+      );
       const recovered = module.readId3OrganizationBatchJournal(stateFile);
       expect(['pending', 'researching']).toContain(recovered.items[0]!.state);
       expect(() => module.decodeId3OrganizationBatchJournal(recovered)).not.toThrow();
@@ -642,9 +643,14 @@ describe('private ID3 organization batch journal', () => {
       state: 'researching',
       occurrenceCount: 2,
     });
-    expect(() => module.advanceId3OrganizationBatch(stateFile, 'A', 'succeeded')).toThrow(
-      'client_failed:journal_transition',
-    );
+    expect(() =>
+      module.checkpointId3OrganizationBatch(stateFile, 'A', {
+        kind: 'organization',
+        jobId: 'organization-job',
+        newTrackId: 'A2',
+        serverStage: 'succeeded',
+      }),
+    ).toThrow('client_failed:journal_transition');
     module.skipId3OrganizationBatchItem(stateFile, 'A', 'ambiguous_release');
     expect(() => module.skipId3OrganizationBatchItem(stateFile, 'B', 'made_up')).toThrow(
       'client_failed:skip_reason',
@@ -1020,8 +1026,8 @@ describe('private ID3 organization batch journal', () => {
   /** Defers the narrow directory-album projection decision to the server organization preview. */
   it('allows a reflected file revision to reach organization preview while projection is pending', async () => {
     const module = await batchModule();
-    expect(module).toHaveProperty('id3OrganizationFinalMetadataBinding');
-    if (!('id3OrganizationFinalMetadataBinding' in module)) return;
+    expect(module).toHaveProperty('checkpointId3OrganizationBatch');
+    if (!('checkpointId3OrganizationBatch' in module)) return;
     const { stateFile } = paths();
     module.createId3OrganizationBatchJournal({
       path: stateFile,
@@ -1038,11 +1044,13 @@ describe('private ID3 organization batch journal', () => {
       serverStage: 'reflecting',
     });
     const item = module.readId3OrganizationBatchJournal(stateFile).items[0]!;
-    expect(module.id3OrganizationFinalMetadataBinding(item)).toMatchObject({
-      jobId: 'metadata-job-1',
-      resultRevision: 'revision-2',
-      serverStage: 'reflecting',
+    const request = { metadataJobId: 'metadata-job-1', revision: 'revision-2' };
+    expect(planId3Organization(item, request, 'submit')).toEqual({
+      operationId: item.operations.organization,
     });
+    expect(() => planId3Organization(item, { ...request, revision: 'other' }, 'submit')).toThrow(
+      'client_failed:journal_binding',
+    );
   });
 
   it('stops the batch before later mutations after an authenticated system failure', async () => {

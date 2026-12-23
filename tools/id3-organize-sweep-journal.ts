@@ -18,9 +18,12 @@ import {
   createId3OrganizationSweepChildJournal,
   id3OrganizationBatchStatus,
   readId3OrganizationBatchJournal,
-  terminalId3OrganizationBatchState,
   type Id3OrganizationBatchCrashPoint,
 } from './id3-organize-batch-journal.js';
+import {
+  needsId3LiveCheck,
+  terminalId3OrganizationBatchState,
+} from './id3-organize-item-progress.js';
 
 export const id3OrganizationSweepStates = [
   'capturing',
@@ -587,9 +590,7 @@ export function nextId3OrganizationSweepItem(path: string) {
       mediaLinkId: item.mediaLinkId,
       trackId: item.trackId,
       state: item.state,
-      hasRecordedJob:
-        Object.values(item.metadataSteps).some(({ jobId }) => jobId !== null) ||
-        item.organizationJobId !== null,
+      needsLiveCheck: needsId3LiveCheck(item),
     };
   }
   fail('sweep_binding');

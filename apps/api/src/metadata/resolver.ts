@@ -7,6 +7,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import type { ManagementDatabase } from '../storage/database.js';
+import { SubsonicError } from '../subsonic/errors.js';
 import { createMediaLinkRepository } from '../storage/media-link-repository.js';
 import { validateExistingRelativeKey } from '../imports/policy.js';
 import { createMetadataRevision } from './revision.js';
@@ -51,9 +52,19 @@ export function createMetadataFileResolver(options: {
     if (!policy.enabled) throw new ApiError(403, 'forbidden');
     let result: Awaited<ReturnType<VerifiedMetadataSession['upstream']['recentSong']>>;
     let folderIds: string[];
+    const requestOptions = signal ? { signal } : {};
     try {
-      const requestOptions = signal ? { signal } : {};
       result = await verified.upstream.recentSong(trackId, requestOptions);
+    } catch (error) {
+      // Only gonic's own answer about this ID means that the track is gone; the rest is an outage.
+      const missing = error instanceof SubsonicError && error.kind === 'not_found';
+      return rejectMetadataUpstream(
+        sessionService,
+        verified,
+        missing ? new ApiError(404, 'not_found') : error,
+      );
+    }
+    try {
       folderIds = (await verified.upstream.folders(requestOptions)).map((folder) => folder.id);
     } catch (error) {
       return rejectMetadataUpstream(sessionService, verified, error);
@@ -112,8 +123,10 @@ export function createMetadataFileResolver(options: {
           relativeFileKey: key,
           gonicSongId: trackId,
         });
-      } catch {
-        throw new ApiError(409, 'conflict');
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Media link conflict')
+          throw new ApiError(409, 'conflict');
+        throw error;
       }
       const supported = /\.mp3$/i.test(key);
       const permission =

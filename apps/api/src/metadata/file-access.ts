@@ -23,6 +23,17 @@ export interface MetadataFileAccessOptions {
   helperPath: string;
   timeoutMs: number;
   maxFileBytes: number;
+  /** Which directory the music root was when the process started; seen now when absent. */
+  rootIdentity?: MusicRootIdentity | undefined;
+}
+export interface MusicRootIdentity {
+  device: string;
+  inode: string;
+}
+export function identifyMusicRoot(musicRoot: string): MusicRootIdentity {
+  const root = lstatSync(musicRoot, { bigint: true });
+  if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('invalid_metadata_config');
+  return { device: String(root.dev), inode: String(root.ino) };
 }
 /** The helper retains its own descriptors, returning only bounded private observations. */
 export function createMetadataFileAccess(options: MetadataFileAccessOptions) {
@@ -40,9 +51,7 @@ export function createMetadataFileAccess(options: MetadataFileAccessOptions) {
     options.maxFileBytes > 2 * 1024 * 1024 * 1024
   )
     throw new Error('invalid_metadata_config');
-  const root = lstatSync(options.musicRoot, { bigint: true });
-  if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('invalid_metadata_config');
-  const rootIdentity = { device: String(root.dev), inode: String(root.ino) };
+  const rootIdentity = options.rootIdentity ?? identifyMusicRoot(options.musicRoot);
   async function read(
     key: string,
     signal: AbortSignal | undefined,
@@ -102,7 +111,8 @@ export function createMetadataFileAccess(options: MetadataFileAccessOptions) {
         ].includes(error.message)
       )
         throw error;
-      throw new Error('file_unavailable');
+      // The helper did not answer, which says nothing about the file.
+      throw new Error('helper_unavailable');
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
@@ -119,7 +129,7 @@ export function createMetadataFileAccess(options: MetadataFileAccessOptions) {
     ) {
       const result = await read(key, signal, { operation, job, identity });
       if (result.schemaVersion !== 1 || typeof result.captured !== 'boolean')
-        throw new Error('file_unavailable');
+        throw new Error('helper_unavailable');
       return result.captured;
     },
     async identify(key: string, signal?: AbortSignal): Promise<string[]> {
@@ -132,7 +142,7 @@ export function createMetadataFileAccess(options: MetadataFileAccessOptions) {
           (field): field is string => typeof field === 'string' && /^-?[0-9]+$/.test(field),
         )
       )
-        throw new Error('file_unavailable');
+        throw new Error('helper_unavailable');
       return v.identity;
     },
     async inspect(key: string, signal?: AbortSignal): Promise<MetadataFileInspection> {
@@ -144,15 +154,15 @@ export function createMetadataFileAccess(options: MetadataFileAccessOptions) {
         !/^[a-f0-9]{64}$/.test(v.digest) ||
         typeof v.writable !== 'boolean'
       )
-        throw new Error('file_unavailable');
+        throw new Error('helper_unavailable');
       for (const name of ['device', 'inode', 'mtimeNs', 'ctimeNs'])
         if (typeof v[name] !== 'string' || !/^[0-9]+$/.test(v[name]))
-          throw new Error('file_unavailable');
+          throw new Error('helper_unavailable');
       for (const name of ['size', 'mode', 'uid', 'gid', 'nlink'])
         if (typeof v[name] !== 'number' || !Number.isSafeInteger(v[name]) || v[name] < 0)
-          throw new Error('file_unavailable');
+          throw new Error('helper_unavailable');
       if (Number(v.size) > options.maxFileBytes || Number(v.mode) > 4095 || Number(v.nlink) < 1)
-        throw new Error('file_unavailable');
+        throw new Error('helper_unavailable');
       return {
         schemaVersion: 1,
         digest: v.digest,

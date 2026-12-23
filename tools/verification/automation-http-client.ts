@@ -145,8 +145,7 @@ export async function createAutomationHTTPClient(config: AutomationProbeConfig) 
         typeof body === 'object' &&
         'operationId' in body
       ) {
-        // A fully rejected admission is a durable result. Retry the now-idle file as a new operation.
-        body.operationId = randomUUID();
+        // The server judges a fully rejected submission again, so the operation stays the same.
         await delay(500);
         return json(path, body, status, options, retries - 1);
       }

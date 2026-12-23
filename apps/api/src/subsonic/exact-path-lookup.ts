@@ -8,19 +8,14 @@ export class ExactPathFailure extends Error {
     super(code);
   }
 }
-function normalizePath(path: string): string {
-  if (
-    !path ||
-    posix.isAbsolute(path) ||
-    /[\\:\x00-\x1f\x7f]/.test(path) ||
-    path.split('/').includes('..')
-  )
+/**
+ * Whether gonic's path names this file key. A path with a character or length that no file key can
+ * have is only another song; a path that may be an alias of the key is refused.
+ */
+function namesFile(path: string, fileKey: string): boolean {
+  if (!path || posix.isAbsolute(path) || path.split('/').includes('..'))
     throw new ExactPathFailure('registration_path');
-  try {
-    return validateExistingRelativeKey(posix.normalize(path));
-  } catch {
-    throw new ExactPathFailure('registration_path');
-  }
+  return posix.normalize(path) === fileKey;
 }
 /** A fresh instance is one visibility round. Never cache missing paths across rounds. */
 export function createExactPathLookup(
@@ -69,7 +64,7 @@ export function createExactPathLookup(
       branch = children[0]!.id;
     }
     const songs = (await directory(branch)).child.filter(
-      (child) => !child.isDir && normalizePath(child.path) === fileKey,
+      (child) => !child.isDir && namesFile(child.path, fileKey),
     );
     if (songs.length !== 1)
       throw new ExactPathFailure(songs.length ? 'registration_ambiguous' : 'registration_pending');

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Router } from '../src/app/Router';
+import { messages } from '../src/i18n';
 import type { MusicEntry, MusicSearchResult } from '@musiclatte/contracts';
 
 const song: MusicEntry = {
@@ -279,6 +280,39 @@ describe('library UI', () => {
       expect(posts).toBe(loseResponse ? 2 : 1);
     },
   );
+  it('says that the song is gone when the file to delete no longer exists', async () => {
+    const context = createTestContext();
+    const original = context.fetcher;
+    context.fetcher = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/capabilities'))
+        return Response.json({
+          schemaVersion: 1,
+          instanceId: 'fixture',
+          revision: 'one',
+          features: Object.fromEntries(
+            ['music.browse', 'library.deleteFile'].map((k) => [
+              k,
+              { supported: true, permission: 'allowed', availability: 'available' },
+            ]),
+          ),
+        });
+      if (path.endsWith('/deletion-preview'))
+        return Response.json(
+          {
+            schemaVersion: 1,
+            error: { code: 'not_found', retryable: false, requestId: 'synthetic' },
+          },
+          { status: 404 },
+        );
+      return original(input, init);
+    };
+    const { user } = makeSUT('/music/search?q=hello', context);
+    await user.click(await screen.findByRole('button', { name: /Delete file for/ }));
+    const alert = await within(await screen.findByRole('dialog')).findByRole('alert');
+    expect(alert.textContent).toBe(messages.en['music.notFound']);
+  });
+
   it('keeps file deletion out of the ordinary listener’s song actions', async () => {
     makeSUT('/music/search?q=hello');
     await screen.findAllByText(song.title);

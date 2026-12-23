@@ -285,7 +285,7 @@ except module["FileAccessError"] as error:
     expect((await access.inspect('Library/synthetic.mp3')).writable).toBe(false);
     renameSync(c.musicRoot, `${c.musicRoot}-old`);
     mkdirSync(c.musicRoot);
-    await expect(access.inspect('Library/synthetic.mp3')).rejects.toThrow('file_unavailable');
+    await expect(access.inspect('Library/synthetic.mp3')).rejects.toThrow('helper_unavailable');
   });
   /** File revisions bind the stable signing key, library and bytes, never a login session. */
   it('should keep revisions stable until contents or canonical scope changes', async () => {

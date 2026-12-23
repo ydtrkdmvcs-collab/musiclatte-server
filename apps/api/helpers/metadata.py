@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from file_access import FileAccessError, digest_fd, fingerprint, open_media
+from file_access import FileAccessError, digest_fd, fingerprint, open_media, os_failure
 from mutagen import version_string
 from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TPE1, TALB, TPE2, TRCK, TYER, TDRC, TCON, USLT, APIC
 
@@ -39,8 +39,11 @@ def text(value, limit=4096, empty=False):
 
 def run_small(executable, args, fd, limit=65536):
     os.lseek(fd, 0, os.SEEK_SET)
-    process = subprocess.Popen([executable, *args], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(fd,))
+    try:
+        process = subprocess.Popen([executable, *args], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(fd,))
+    except OSError as error:
+        raise FileAccessError("helper_unavailable") from error
     try:
         data = process.stdout.read(limit + 1)
         if len(data) > limit:
@@ -396,6 +399,8 @@ def main():
             fail("unsupported_tag_layout")
     except FileAccessError as error:
         output = json.dumps({"error": str(error) if str(error) in ERRORS else "invalid_metadata"})
+    except OSError as error:
+        output = json.dumps({"error": os_failure(error)})
     except Exception:
         output = json.dumps({"error": "invalid_metadata"})
     sys.stdout.write(output)

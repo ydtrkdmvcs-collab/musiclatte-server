@@ -15,31 +15,32 @@ import type {
   OrganizationSelectionSource,
   UnorganizedSelectionItem,
 } from '@musiclatte/contracts';
-
-export const id3OrganizationBatchItemStates = [
-  'pending',
-  'researching',
-  'metadata_accepted',
-  'organization_accepted',
-  'succeeded',
-  'skipped',
-  'blocked',
-  'already_organized',
-  'deferred_processing',
-  'deferred_attention',
-  'blocked_identity',
-] as const;
-export type Id3OrganizationBatchItemState = (typeof id3OrganizationBatchItemStates)[number];
-export type Id3OrganizationMetadataStepKind = 'required' | 'optional';
-
-export const id3OrganizationBatchSkipReasons = [
-  'ambiguous_release',
-  'official_evidence_missing',
-  'unsupported_format',
-  'metadata_incomplete',
-  'destination_conflict',
-] as const;
-export type Id3OrganizationBatchSkipReason = (typeof id3OrganizationBatchSkipReasons)[number];
+import {
+  adoptId3DeletedDuplicate,
+  beginId3Item,
+  blockId3Item,
+  canReopenId3Item,
+  finishId3LiveCheck,
+  id3OrganizationBatchItemStates,
+  id3OrganizationBatchSkipReasons,
+  recordId3Cover,
+  recordId3Metadata,
+  recordId3Organization,
+  reopenId3Item,
+  shareId3Successor,
+  skipId3DestinationConflict,
+  skipId3Item,
+  terminalId3OrganizationBatchState as terminal,
+  validId3OrganizationItem,
+  wasId3ItemReopened,
+  type Id3OrganizationBatchItem,
+  type Id3OrganizationBatchItemState,
+  type Id3OrganizationJobResult,
+  type Id3OrganizationMetadataResult,
+  type Id3OrganizationMetadataStep,
+  type Id3OrganizationSource,
+  type Id3OrganizationSweepOutcome,
+} from './id3-organize-item-progress.js';
 
 export const id3OrganizationBatchSystemFailures = [
   'unauthenticated',
@@ -49,36 +50,12 @@ export const id3OrganizationBatchSystemFailures = [
   'scope_changed',
 ] as const;
 
-export interface Id3OrganizationMetadataStep {
-  operationId: string;
-  jobId: string | null;
-  resultRevision: string | null;
-  serverStage: string | null;
-}
-
-export interface Id3OrganizationBatchItem {
-  mediaLinkId?: string;
-  trackId: string;
-  title: string;
-  artist: string | null;
-  album: string | null;
-  occurrenceIndexes: number[];
-  state: Id3OrganizationBatchItemState;
-  errorCode: string | null;
-  operations: { cover: string; organization: string };
-  coverUploadId: string | null;
-  metadataSteps: Record<Id3OrganizationMetadataStepKind, Id3OrganizationMetadataStep>;
-  organizationJobId: string | null;
-  newTrackId: string | null;
-  serverStage: string | null;
-}
-
 export interface Id3OrganizationBatchJournal {
   schemaVersion: 2 | 3;
   apiFingerprint: string;
   credentialFingerprint: string;
   selectionRevision: string;
-  source: OrganizationSelectionSource | { kind: 'unorganized'; selectionId: string };
+  source: Id3OrganizationSource;
   stopped: boolean;
   stopCode: string | null;
   items: Id3OrganizationBatchItem[];
@@ -142,27 +119,27 @@ function decodeMetadataStep(value: unknown): Id3OrganizationMetadataStep {
   return value as unknown as Id3OrganizationMetadataStep;
 }
 
-const metadataCanOrganize = (step: Id3OrganizationMetadataStep) =>
-  step.resultRevision !== null && ['succeeded', 'reflecting'].includes(step.serverStage ?? '');
+const itemKeys = [
+  'trackId',
+  'title',
+  'artist',
+  'album',
+  'occurrenceIndexes',
+  'state',
+  'errorCode',
+  'operations',
+  'coverUploadId',
+  'metadataSteps',
+  'organizationJobId',
+  'newTrackId',
+  'serverStage',
+] as const;
 
-function decodeItemV2(value: unknown): Id3OrganizationBatchItem {
+function decodeItem(value: unknown): Id3OrganizationBatchItem {
   if (
     !object(value) ||
-    !exact(value, [
-      'trackId',
-      'title',
-      'artist',
-      'album',
-      'occurrenceIndexes',
-      'state',
-      'errorCode',
-      'operations',
-      'coverUploadId',
-      'metadataSteps',
-      'organizationJobId',
-      'newTrackId',
-      'serverStage',
-    ]) ||
+    !exact(value, Object.hasOwn(value, 'mediaLinkId') ? ['mediaLinkId', ...itemKeys] : itemKeys) ||
+    !(value.mediaLinkId === undefined || opaque(value.mediaLinkId)) ||
     !opaque(value.trackId) ||
     !nonempty(value.title) ||
     !(value.artist === null || nonempty(value.artist)) ||
@@ -177,15 +154,7 @@ function decodeItemV2(value: unknown): Id3OrganizationBatchItem {
         (position > 0 &&
           Number(index) <= Number((value.occurrenceIndexes as unknown[])[position - 1])),
     ) ||
-    ![
-      'pending',
-      'researching',
-      'metadata_accepted',
-      'organization_accepted',
-      'succeeded',
-      'skipped',
-      'blocked',
-    ].includes(value.state as string) ||
+    !id3OrganizationBatchItemStates.includes(value.state as never) ||
     !(value.errorCode === null || nonempty(value.errorCode)) ||
     !object(value.operations) ||
     !exact(value.operations, ['cover', 'organization']) ||
@@ -199,130 +168,9 @@ function decodeItemV2(value: unknown): Id3OrganizationBatchItem {
     !nullableOpaque(value.serverStage)
   )
     failure('journal_invalid');
-  const required = decodeMetadataStep(value.metadataSteps.required);
-  const optional = decodeMetadataStep(value.metadataSteps.optional);
-  const state = value.state as Id3OrganizationBatchItemState;
-  const hasMetadata = required.jobId !== null || optional.jobId !== null;
-  const finalMetadata = optional.jobId !== null ? optional : required;
-  if (
-    (['pending', 'researching', 'skipped'].includes(state) &&
-      (hasMetadata || value.organizationJobId !== null)) ||
-    (['metadata_accepted', 'organization_accepted'].includes(state) && !hasMetadata) ||
-    (state === 'succeeded' &&
-      !hasMetadata &&
-      (value.organizationJobId !== null || value.newTrackId === null)) ||
-    (state === 'succeeded' &&
-      hasMetadata &&
-      value.organizationJobId === null &&
-      (value.newTrackId === null || !metadataCanOrganize(finalMetadata))) ||
-    (state === 'organization_accepted' && value.organizationJobId === null) ||
-    (optional.jobId !== null &&
-      required.jobId !== null &&
-      (required.serverStage !== 'succeeded' || required.resultRevision === null)) ||
-    (state === 'organization_accepted' && !metadataCanOrganize(finalMetadata)) ||
-    (state === 'succeeded' && value.serverStage !== 'succeeded') ||
-    (['skipped', 'blocked'].includes(state) && value.errorCode === null) ||
-    (!['skipped', 'blocked'].includes(state) && value.errorCode !== null)
-  )
-    failure('journal_invalid');
+  decodeMetadataStep(value.metadataSteps.required);
+  decodeMetadataStep(value.metadataSteps.optional);
   return value as unknown as Id3OrganizationBatchItem;
-}
-
-function decodeItemV3(value: unknown): Id3OrganizationBatchItem {
-  if (
-    !object(value) ||
-    !exact(value, [
-      'mediaLinkId',
-      'trackId',
-      'title',
-      'artist',
-      'album',
-      'occurrenceIndexes',
-      'state',
-      'errorCode',
-      'operations',
-      'coverUploadId',
-      'metadataSteps',
-      'organizationJobId',
-      'newTrackId',
-      'serverStage',
-    ])
-  )
-    failure('journal_invalid');
-  if (!opaque(value.mediaLinkId)) failure('journal_invalid');
-  const legacyShape = { ...value };
-  delete legacyShape.mediaLinkId;
-  const terminalOutcome = {
-    already_organized: 'already_organized',
-    deferred_processing: 'deferred_processing',
-    deferred_attention: 'deferred_attention',
-    blocked_identity: 'blocked_identity',
-  } as const;
-  const state = value.state as Id3OrganizationBatchItemState;
-  const outcome = state in terminalOutcome;
-  const hasMetadataCheckpoint =
-    object(value.metadataSteps) &&
-    Object.values(value.metadataSteps as Record<string, unknown>).some(
-      (step) => object(step) && step.jobId !== null,
-    );
-  const reconciledDeletedDuplicate =
-    state === 'already_organized' && value.newTrackId !== null && hasMetadataCheckpoint;
-  const skippedDestinationConflict =
-    state === 'skipped' && value.errorCode === 'destination_conflict' && hasMetadataCheckpoint;
-  const item = decodeItemV2(
-    outcome || skippedDestinationConflict
-      ? {
-          ...legacyShape,
-          state:
-            reconciledDeletedDuplicate || skippedDestinationConflict
-              ? 'metadata_accepted'
-              : 'pending',
-          errorCode: null,
-        }
-      : legacyShape,
-  );
-  if (outcome || skippedDestinationConflict) {
-    const expectedError = skippedDestinationConflict
-      ? 'destination_conflict'
-      : terminalOutcome[state as keyof typeof terminalOutcome];
-    if (value.errorCode !== expectedError) failure('journal_invalid');
-    if (reconciledDeletedDuplicate) {
-      const finalMetadata =
-        item.metadataSteps.optional.jobId !== null
-          ? item.metadataSteps.optional
-          : item.metadataSteps.required;
-      if (
-        item.organizationJobId !== null ||
-        item.newTrackId === item.trackId ||
-        item.serverStage !== null ||
-        !metadataCanOrganize(finalMetadata)
-      )
-        failure('journal_invalid');
-    } else if (skippedDestinationConflict) {
-      const finalMetadata =
-        item.metadataSteps.optional.jobId !== null
-          ? item.metadataSteps.optional
-          : item.metadataSteps.required;
-      if (
-        item.organizationJobId !== null ||
-        item.newTrackId !== null ||
-        item.serverStage !== null ||
-        !metadataCanOrganize(finalMetadata)
-      )
-        failure('journal_invalid');
-    } else if (
-      item.coverUploadId !== null ||
-      Object.values(item.metadataSteps).some(({ jobId }) => jobId !== null) ||
-      item.organizationJobId !== null ||
-      item.newTrackId !== null ||
-      item.serverStage !== null
-    ) {
-      failure('journal_invalid');
-    }
-    item.state = state;
-    item.errorCode = value.errorCode as string;
-  }
-  return { mediaLinkId: value.mediaLinkId, ...item };
 }
 
 function normalizeV1Item(value: unknown): Id3OrganizationBatchItem {
@@ -377,7 +225,7 @@ function normalizeV1Item(value: unknown): Id3OrganizationBatchItem {
   delete normalized.metadataJobId;
   delete normalized.resultRevision;
   if (normalized.organizationJobId === null) normalized.serverStage = null;
-  return decodeItemV2(normalized);
+  return decodeItem(normalized);
 }
 
 export function decodeId3OrganizationBatchJournal(value: unknown): Id3OrganizationBatchJournal {
@@ -409,32 +257,27 @@ export function decodeId3OrganizationBatchJournal(value: unknown): Id3Organizati
     failure('journal_invalid');
   const source =
     value.schemaVersion === 3 ? decodeUnorganizedSource(value.source) : decodeSource(value.source);
-  const items = value.items.map(
-    value.schemaVersion === 1
-      ? normalizeV1Item
-      : value.schemaVersion === 2
-        ? decodeItemV2
-        : decodeItemV3,
-  );
+  const items = value.items.map(value.schemaVersion === 1 ? normalizeV1Item : decodeItem);
   if (
-    source.kind !== 'favorites' &&
     items.some(
       (item) =>
-        item.state === 'succeeded' &&
-        item.organizationJobId === null &&
-        (item.metadataSteps.required.jobId !== null || item.metadataSteps.optional.jobId !== null),
+        (item.mediaLinkId !== undefined) !== (source.kind === 'unorganized') ||
+        !validId3OrganizationItem(item, source),
     )
   )
     failure('journal_invalid');
+  // Gonic can give a song the ID that a finished song used to have, so only unfinished IDs clash.
+  const identified =
+    source.kind === 'unorganized' ? items : items.filter((item) => !terminal(item.state));
   const identities = new Set(
-    items.map((item) => (value.schemaVersion === 3 ? item.mediaLinkId : item.trackId)),
+    identified.map((item) => (source.kind === 'unorganized' ? item.mediaLinkId : item.trackId)),
   );
   const operations = items.flatMap((item) => [
     ...Object.values(item.operations),
     item.metadataSteps.required.operationId,
     item.metadataSteps.optional.operationId,
   ]);
-  if (identities.size !== items.length || new Set(operations).size !== operations.length)
+  if (identities.size !== identified.length || new Set(operations).size !== operations.length)
     failure('journal_invalid');
   return {
     schemaVersion: value.schemaVersion === 3 ? 3 : 2,
@@ -785,16 +628,14 @@ export function appendId3OrganizationSweepChildItems(
 export function finalizeId3OrganizationSweepItem(
   path: string,
   mediaLinkId: string,
-  outcome: 'already_organized' | 'deferred_processing' | 'deferred_attention' | 'blocked_identity',
+  outcome: Id3OrganizationSweepOutcome,
 ) {
   return updateJournal(path, (journal) => {
     if (journal.schemaVersion !== 3 || journal.source.kind !== 'unorganized')
       failure('journal_binding');
     const item = journal.items.find((candidate) => candidate.mediaLinkId === mediaLinkId);
-    const current = journal.items.find((candidate) => !terminal(candidate.state));
-    if (!item || current !== item || item.state !== 'pending') failure('journal_transition');
-    item.state = outcome;
-    item.errorCode = outcome;
+    if (!item || currentItem(journal) !== item) failure('journal_transition');
+    finishId3LiveCheck(item, outcome);
   });
 }
 
@@ -815,42 +656,6 @@ function updateJournal(
   }
 }
 
-const transitions: Record<Id3OrganizationBatchItemState, readonly Id3OrganizationBatchItemState[]> =
-  {
-    pending: [
-      'researching',
-      'already_organized',
-      'deferred_processing',
-      'deferred_attention',
-      'blocked_identity',
-    ],
-    researching: ['metadata_accepted', 'skipped', 'blocked'],
-    metadata_accepted: ['organization_accepted', 'blocked'],
-    organization_accepted: ['succeeded', 'blocked'],
-    succeeded: [],
-    skipped: [],
-    blocked: [],
-    already_organized: [],
-    deferred_processing: [],
-    deferred_attention: [],
-    blocked_identity: [],
-  };
-
-export const terminalId3OrganizationBatchState = (state: Id3OrganizationBatchItemState) =>
-  terminal(state);
-
-function terminal(state: Id3OrganizationBatchItemState) {
-  return [
-    'succeeded',
-    'skipped',
-    'blocked',
-    'already_organized',
-    'deferred_processing',
-    'deferred_attention',
-    'blocked_identity',
-  ].includes(state);
-}
-
 function currentItem(journal: Id3OrganizationBatchJournal) {
   return journal.items.find((item) => !terminal(item.state));
 }
@@ -861,25 +666,7 @@ function currentBoundItem(journal: Id3OrganizationBatchJournal, trackId: string)
   return item;
 }
 
-export function advanceId3OrganizationBatch(
-  path: string,
-  trackId: string,
-  state: Id3OrganizationBatchItemState,
-  options: { crashAt?: CrashPoint } = {},
-) {
-  return updateJournal(
-    path,
-    (journal) => {
-      if (journal.stopped) failure('batch_stopped');
-      const item = currentBoundItem(journal, trackId);
-      if (!item || !transitions[item.state].includes(state)) failure('journal_transition');
-      item.state = state;
-    },
-    options.crashAt,
-  );
-}
-
-export function nextId3OrganizationBatchItem(path: string) {
+export function nextId3OrganizationBatchItem(path: string, options: { crashAt?: CrashPoint } = {}) {
   let current = readId3OrganizationBatchJournal(path);
   if (current.stopped)
     current = updateJournal(path, (journal) => {
@@ -890,7 +677,14 @@ export function nextId3OrganizationBatchItem(path: string) {
   if (!unfinished) return null;
   const journal =
     unfinished.state === 'pending'
-      ? advanceId3OrganizationBatch(path, unfinished.trackId, 'researching')
+      ? updateJournal(
+          path,
+          (fresh) => {
+            if (fresh.stopped) failure('batch_stopped');
+            beginId3Item(currentBoundItem(fresh, unfinished.trackId));
+          },
+          options.crashAt,
+        )
       : current;
   const item = currentItem(journal)!;
   return {
@@ -910,25 +704,11 @@ export function nextId3OrganizationBatchItem(path: string) {
   };
 }
 
-export function skipId3OrganizationBatchItem(
-  path: string,
-  trackId: string,
-  reason: Id3OrganizationBatchSkipReason | string,
-) {
+export function skipId3OrganizationBatchItem(path: string, trackId: string, reason: string) {
   if (!id3OrganizationBatchSkipReasons.includes(reason as never)) failure('skip_reason');
   return updateJournal(path, (journal) => {
     if (journal.stopped) failure('batch_stopped');
-    const item = currentBoundItem(journal, trackId);
-    if (
-      !item ||
-      !['pending', 'researching'].includes(item.state) ||
-      item.coverUploadId !== null ||
-      Object.values(item.metadataSteps).some(({ jobId }) => jobId !== null) ||
-      item.organizationJobId !== null
-    )
-      failure('journal_transition');
-    item.state = 'skipped';
-    item.errorCode = reason;
+    skipId3Item(currentBoundItem(journal, trackId), reason);
   });
 }
 
@@ -950,41 +730,26 @@ export function reopenId3OrganizationSkippedItem(
   const release = acquireId3OrganizationBatchLock(path);
   try {
     const journal = readId3OrganizationBatchJournal(path);
-    const item = journal.items.find((entry) => entry.trackId === trackId);
-    if (!item) failure('journal_binding');
-    const operation = (step: string) => fingerprint(['reconsider', retryId, trackId, step]);
+    const named = journal.items.filter((entry) => entry.trackId === trackId);
+    if (!named.length) failure('journal_binding');
     // A lost response can be replayed even after batch-next or an accepted write.
-    if (
-      item.operations.organization === operation('organization') &&
-      item.metadataSteps.required.operationId === operation('required') &&
-      item.metadataSteps.optional.operationId === operation('optional')
-    ) {
+    if (named.some((entry) => wasId3ItemReopened(entry, retryId))) {
       const backup = readId3OrganizationBatchJournal(backupPath);
-      const previous = backup.items.find((entry) => entry.trackId === trackId);
       if (
         backup.apiFingerprint !== journal.apiFingerprint ||
         backup.credentialFingerprint !== journal.credentialFingerprint ||
         backup.selectionRevision !== journal.selectionRevision ||
-        previous?.state !== 'skipped' ||
-        previous.organizationJobId !== null ||
-        Object.values(previous.metadataSteps).some((step) => step.jobId !== null)
+        !backup.items.some((entry) => entry.trackId === trackId && canReopenId3Item(entry))
       )
         failure('journal_binding');
       return journal;
     }
+    const item = named.find(canReopenId3Item);
     if (
-      journal.schemaVersion !== 2 ||
+      !item ||
       journal.source.kind === 'unorganized' ||
       journal.stopped ||
-      journal.items.some((entry) => !['succeeded', 'skipped'].includes(entry.state)) ||
-      item.state !== 'skipped' ||
-      item.coverUploadId !== null ||
-      item.organizationJobId !== null ||
-      item.newTrackId !== null ||
-      item.serverStage !== null ||
-      Object.values(item.metadataSteps).some(
-        (step) => step.jobId !== null || step.resultRevision !== null || step.serverStage !== null,
-      )
+      currentItem(journal) !== undefined
     )
       failure('journal_transition');
     const before = readFileSync(path);
@@ -1002,11 +767,7 @@ export function reopenId3OrganizationSkippedItem(
     }
     validatePrivateState(backupPath);
     if (!readFileSync(backupPath).equals(before)) failure('journal_binding');
-    item.state = 'pending';
-    item.errorCode = null;
-    item.operations = { cover: operation('cover'), organization: operation('organization') };
-    item.metadataSteps.required.operationId = operation('required');
-    item.metadataSteps.optional.operationId = operation('optional');
+    reopenId3Item(item, retryId);
     decodeId3OrganizationBatchJournal(journal);
     atomicWrite(path, journal, crashAt);
     return journal;
@@ -1015,77 +776,50 @@ export function reopenId3OrganizationSkippedItem(
   }
 }
 
+/** Whether reopening must first prove the song's current revision; a stored replay does not. */
+export function reopenNeedsId3Read(journal: Id3OrganizationBatchJournal, trackId: string) {
+  const named = journal.items.filter((entry) => entry.trackId === trackId);
+  if (!named.length) failure('journal_binding');
+  return named.some(({ state }) => state === 'skipped');
+}
+
 export function skipId3OrganizationBatchDestinationConflict(path: string, trackId: string) {
   return updateJournal(path, (journal) => {
-    if (journal.stopped || journal.schemaVersion !== 3 || journal.source.kind !== 'unorganized')
-      failure('journal_binding');
-    const item = currentBoundItem(journal, trackId);
-    const finalMetadata =
-      item.metadataSteps.optional.jobId !== null
-        ? item.metadataSteps.optional
-        : item.metadataSteps.required;
-    if (
-      item.state !== 'metadata_accepted' ||
-      item.organizationJobId !== null ||
-      item.newTrackId !== null ||
-      item.serverStage !== null ||
-      !metadataCanOrganize(finalMetadata)
-    )
-      failure('journal_transition');
-    item.state = 'skipped';
-    item.errorCode = 'destination_conflict';
+    if (journal.stopped) failure('journal_binding');
+    skipId3DestinationConflict(currentBoundItem(journal, trackId));
   });
 }
 
+/**
+ * Ends accepted work that the server says cannot finish. The final job result and the reason are
+ * stored in one write.
+ */
+export function blockId3OrganizationBatchItem(
+  path: string,
+  trackId: string,
+  reason: string,
+  checkpoint?: Id3OrganizationBatchCheckpoint,
+) {
+  if (!nonempty(reason)) failure('journal_invalid');
+  return updateJournal(path, (journal) => {
+    if (journal.stopped) failure('batch_stopped');
+    const item = currentBoundItem(journal, trackId);
+    if (checkpoint) recordCheckpoint(journal, item, checkpoint);
+    blockId3Item(item, reason);
+  });
+}
+
+/** Records that another account's job already organized this song's file. */
 export function completeId3OrganizationBatchSharedItem(
   path: string,
   trackId: string,
   newTrackId: string,
+  accepted = false,
 ) {
   if (!opaque(newTrackId) || newTrackId === trackId) failure('journal_binding');
   return updateJournal(path, (journal) => {
-    if (journal.stopped || journal.source.kind !== 'favorites') failure('journal_binding');
-    const current = currentItem(journal);
-    const item = current;
-    if (
-      !item ||
-      current?.trackId !== trackId ||
-      item.state !== 'researching' ||
-      item.coverUploadId !== null ||
-      Object.values(item.metadataSteps).some(({ jobId }) => jobId !== null) ||
-      item.organizationJobId !== null
-    )
-      failure('journal_transition');
-    item.state = 'succeeded';
-    item.newTrackId = newTrackId;
-    item.serverStage = 'succeeded';
-  });
-}
-
-export function completeId3OrganizationBatchAcceptedSharedItem(
-  path: string,
-  trackId: string,
-  newTrackId: string,
-) {
-  if (!opaque(newTrackId) || newTrackId === trackId) failure('journal_binding');
-  return updateJournal(path, (journal) => {
-    if (journal.stopped || journal.source.kind !== 'favorites') failure('journal_binding');
-    const item = currentBoundItem(journal, trackId);
-    const finalMetadata =
-      item.metadataSteps.optional.jobId !== null
-        ? item.metadataSteps.optional
-        : item.metadataSteps.required;
-    if (
-      item.state !== 'metadata_accepted' ||
-      item.organizationJobId !== null ||
-      item.newTrackId !== null ||
-      item.serverStage !== null ||
-      !metadataCanOrganize(finalMetadata)
-    )
-      failure('journal_transition');
-    item.state = 'succeeded';
-    item.newTrackId = newTrackId;
-    item.serverStage = 'succeeded';
+    if (journal.stopped) failure('journal_binding');
+    shareId3Successor(currentBoundItem(journal, trackId), journal.source, newTrackId, accepted);
   });
 }
 
@@ -1094,193 +828,83 @@ export function completeDeletedId3OrganizationDuplicate(
   trackId: string,
   existingTrackId: string,
 ) {
-  if (!opaque(existingTrackId) || existingTrackId === trackId) failure('journal_binding');
+  if (!opaque(existingTrackId)) failure('journal_binding');
   return updateJournal(path, (journal) => {
-    if (journal.stopped || journal.schemaVersion !== 3 || journal.source.kind !== 'unorganized')
-      failure('journal_binding');
-    const item = currentBoundItem(journal, trackId);
-    const finalMetadata =
-      item.metadataSteps.optional.jobId !== null
-        ? item.metadataSteps.optional
-        : item.metadataSteps.required;
-    if (
-      item.state !== 'metadata_accepted' ||
-      item.organizationJobId !== null ||
-      item.newTrackId !== null ||
-      item.serverStage !== null ||
-      !metadataCanOrganize(finalMetadata)
-    )
-      failure('journal_transition');
-    item.state = 'already_organized';
-    item.errorCode = 'already_organized';
-    item.newTrackId = existingTrackId;
+    if (journal.stopped) failure('journal_binding');
+    adoptId3DeletedDuplicate(currentBoundItem(journal, trackId), journal.source, existingTrackId);
   });
+}
+
+/** Stops the batch for a system failure of its current song; other songs do not concern it. */
+export function stopId3OrganizationBatch(path: string, trackId: string, code: string) {
+  if (currentItem(readId3OrganizationBatchJournal(path))?.trackId === trackId)
+    recordId3OrganizationBatchFailure(path, trackId, code);
 }
 
 export function recordId3OrganizationBatchFailure(path: string, trackId: string, code: string) {
   if (!nonempty(code)) failure('journal_invalid');
   return updateJournal(path, (journal) => {
     const item = currentBoundItem(journal, trackId);
-    if (!item || terminal(item.state)) failure('journal_transition');
     if (id3OrganizationBatchSystemFailures.includes(code as never)) {
       journal.stopped = true;
       journal.stopCode = code;
       return;
     }
     if (!id3OrganizationBatchSkipReasons.includes(code as never)) failure('failure_code');
-    item.state = 'blocked';
-    item.errorCode = code;
+    blockId3Item(item, code);
   });
 }
+
+export type Id3OrganizationBatchCheckpoint =
+  | { kind: 'cover'; uploadId: string }
+  | ({ kind: 'metadata'; currentTrackId?: string } & Id3OrganizationMetadataResult)
+  | ({ kind: 'organization' } & Id3OrganizationJobResult);
 
 export function checkpointId3OrganizationBatch(
   path: string,
   trackId: string,
-  checkpoint:
-    | { kind: 'cover'; uploadId: string }
-    | {
-        kind: 'metadata';
-        step?: Id3OrganizationMetadataStepKind;
-        jobId: string;
-        resultRevision: string | null;
-        serverStage: string;
-        currentTrackId?: string;
-      }
-    | {
-        kind: 'organization';
-        jobId: string;
-        newTrackId: string | null;
-        serverStage: string;
-      },
+  checkpoint: Id3OrganizationBatchCheckpoint,
 ) {
   return updateJournal(path, (journal) => {
     if (journal.stopped) failure('batch_stopped');
-    const item = currentBoundItem(journal, trackId);
-    if (!item) failure('journal_binding');
-    if (checkpoint.kind === 'cover') {
-      const afterRequired =
-        item.state === 'metadata_accepted' &&
-        item.metadataSteps.required.jobId !== null &&
-        item.metadataSteps.required.serverStage === 'succeeded' &&
-        item.metadataSteps.required.resultRevision !== null &&
-        item.metadataSteps.optional.jobId === null &&
-        item.organizationJobId === null;
-      if ((item.state !== 'researching' && !afterRequired) || !opaque(checkpoint.uploadId))
-        failure('journal_transition');
-      item.coverUploadId = checkpoint.uploadId;
-      return;
-    }
-    if (checkpoint.kind === 'metadata') {
-      const step = checkpoint.step ?? 'optional';
-      const target = item.metadataSteps[step];
-      if (
-        !['researching', 'metadata_accepted'].includes(item.state) ||
-        !opaque(checkpoint.jobId) ||
-        !nullableOpaque(checkpoint.resultRevision) ||
-        !opaque(checkpoint.serverStage) ||
-        (checkpoint.currentTrackId !== undefined && !opaque(checkpoint.currentTrackId))
-      )
-        failure('journal_transition');
-      if (
-        (step === 'required' && item.metadataSteps.optional.jobId !== null) ||
-        (step === 'optional' &&
-          item.metadataSteps.required.jobId !== null &&
-          (item.metadataSteps.required.serverStage !== 'succeeded' ||
-            item.metadataSteps.required.resultRevision === null))
-      )
-        failure('journal_transition');
-      item.state = 'metadata_accepted';
-      target.jobId = checkpoint.jobId;
-      target.resultRevision = checkpoint.resultRevision;
-      target.serverStage = checkpoint.serverStage;
-      if (
-        checkpoint.serverStage === 'succeeded' &&
-        checkpoint.resultRevision !== null &&
-        checkpoint.currentTrackId !== undefined &&
-        checkpoint.currentTrackId !== item.trackId
-      ) {
-        if (
-          journal.items.some(
-            (candidate) => candidate !== item && candidate.trackId === checkpoint.currentTrackId,
-          )
-        )
-          failure('journal_binding');
-        item.trackId = checkpoint.currentTrackId;
-      }
-      return;
-    }
-    if (
-      !['metadata_accepted', 'organization_accepted'].includes(item.state) ||
-      !opaque(checkpoint.jobId) ||
-      !nullableOpaque(checkpoint.newTrackId) ||
-      !opaque(checkpoint.serverStage)
-    )
-      failure('journal_transition');
-    item.state = checkpoint.serverStage === 'succeeded' ? 'succeeded' : 'organization_accepted';
-    item.organizationJobId = checkpoint.jobId;
-    item.newTrackId = checkpoint.newTrackId;
-    item.serverStage = checkpoint.serverStage;
+    recordCheckpoint(journal, currentBoundItem(journal, trackId), checkpoint);
   });
+}
+
+function recordCheckpoint(
+  journal: Id3OrganizationBatchJournal,
+  item: Id3OrganizationBatchItem,
+  checkpoint: Id3OrganizationBatchCheckpoint,
+) {
+  if (checkpoint.kind === 'cover') {
+    if (!opaque(checkpoint.uploadId)) failure('journal_transition');
+    recordId3Cover(item, checkpoint.uploadId);
+    return;
+  }
+  if (!opaque(checkpoint.jobId) || !opaque(checkpoint.serverStage)) failure('journal_transition');
+  if (checkpoint.kind === 'organization') {
+    if (!nullableOpaque(checkpoint.newTrackId)) failure('journal_transition');
+    recordId3Organization(item, checkpoint);
+    return;
+  }
+  const { currentTrackId } = checkpoint;
+  if (
+    !nullableOpaque(checkpoint.resultRevision) ||
+    !(currentTrackId === undefined || opaque(currentTrackId))
+  )
+    failure('journal_transition');
+  const { settled } = recordId3Metadata(item, checkpoint);
+  if (!settled || currentTrackId === undefined || currentTrackId === item.trackId) return;
+  // A finished song keeps the ID it had then, and Gonic may give that ID to another song.
+  if (journal.items.some((other) => other.trackId === currentTrackId && !terminal(other.state)))
+    failure('journal_binding');
+  item.trackId = currentTrackId;
 }
 
 export function id3OrganizationBatchBinding(path: string, trackId: string) {
   const journal = readId3OrganizationBatchJournal(path);
   if (journal.stopped) failure('batch_stopped');
-  const current = currentItem(journal);
-  const item = current;
-  if (!item || current?.trackId !== trackId) failure('journal_binding');
-  return item;
-}
-
-export function id3OrganizationMetadataBinding(
-  item: Id3OrganizationBatchItem,
-  step: Id3OrganizationMetadataStepKind,
-) {
-  const target = item.metadataSteps[step];
-  if (step === 'required' && item.metadataSteps.optional.jobId !== null) failure('journal_binding');
-  if (step === 'optional' && item.metadataSteps.required.jobId !== null) {
-    const required = item.metadataSteps.required;
-    if (required.serverStage !== 'succeeded' || required.resultRevision === null)
-      failure('journal_binding');
-  }
-  return target;
-}
-
-export function id3OrganizationFinalMetadataBinding(item: Id3OrganizationBatchItem) {
-  const target =
-    item.metadataSteps.optional.jobId !== null
-      ? item.metadataSteps.optional
-      : item.metadataSteps.required;
-  if (target.jobId === null || !metadataCanOrganize(target)) failure('journal_binding');
-  return target;
-}
-
-export function id3OrganizationPendingMetadataBinding(item: Id3OrganizationBatchItem) {
-  for (const step of ['required', 'optional'] as const) {
-    const target = item.metadataSteps[step];
-    if (
-      target.jobId !== null &&
-      (target.serverStage !== 'succeeded' || target.resultRevision === null)
-    )
-      return { step, target };
-  }
-  failure('journal_binding');
-}
-
-export function id3OrganizationMetadataStatusBinding(item: Id3OrganizationBatchItem) {
-  for (const step of ['required', 'optional'] as const) {
-    const target = item.metadataSteps[step];
-    if (
-      target.jobId !== null &&
-      (target.serverStage !== 'succeeded' || target.resultRevision === null)
-    )
-      return { step, target };
-  }
-  for (const step of ['optional', 'required'] as const) {
-    const target = item.metadataSteps[step];
-    if (target.jobId !== null) return { step, target };
-  }
-  failure('journal_binding');
+  return currentBoundItem(journal, trackId);
 }
 
 export function verifyId3OrganizationBatchContext(
@@ -1319,7 +943,7 @@ export function id3OrganizationBatchStatus(path: string) {
 }
 
 function nextSafeCurrent(journal: Id3OrganizationBatchJournal) {
-  const item = journal.items.find((candidate) => !terminal(candidate.state));
+  const item = currentItem(journal);
   return item
     ? {
         trackId: item.trackId,

@@ -75,7 +75,11 @@ function Confirmation({
         {!preview && !error && <p role="status">{copy['music.deleteChecking']}</p>}
         {error && (
           <p role="alert" className={styles.error}>
-            {error === 'conflict' ? copy['music.deleteConflict'] : copy[`error.${error}`]}
+            {error === 'conflict'
+              ? copy['music.deleteConflict']
+              : error === 'not_found'
+                ? copy['music.notFound']
+                : copy[`error.${error}`]}
           </p>
         )}
         <div className={styles.actions}>

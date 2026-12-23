@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { mkdirSync, realpathSync, renameSync } from 'node:fs';
+import { mkdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMetadataFixture } from '../../../packages/test-support/src/metadata-fixtures.js';
 import { browserHeaders, cookieOf, native, password } from '../../../tests/support/auth-harness.js';
@@ -1924,6 +1924,27 @@ describe('metadata organization PAT API', () => {
       },
     });
     expect(response.statusCode).toBe(202);
+  });
+
+  it('says that the file is missing when an organization names a deleted one', async () => {
+    const s = await setup();
+    rmSync(join(s.c.musicRoot, 'imports/account/Legacy/source.mp3'));
+    const response = await s.app.inject({
+      method: 'POST',
+      url: '/api/v1/metadata-organization-jobs',
+      headers: s.headers,
+      payload: {
+        trackId: s.trackId,
+        expectedRevision: s.revision,
+        destinationPolicy: 'id3-managed-v1',
+        operationId: 'organization_of_a_deleted_file_0001',
+        metadataJobId: 'completed-metadata',
+        sourceEvidence: [
+          { url: 'https://example.invalid/official', kind: 'official_artist', fields: ['title'] },
+        ],
+      },
+    });
+    expect(response.statusCode).toBe(404);
   });
 
   it('rejects other reflection mismatches before organization admission', async () => {

@@ -95,10 +95,28 @@ source/revision mismatch.
 after a claim was granted, the client idempotently releases that claim. The accepted job continues
 under its durable grant and file fence, so the next claim need not wait for the lease to expire.
 
+To recover `metadata-submit`, run the same command again with the same manifest, revision, cover
+upload ID, and state file (or `--operation-id` without one). Each run takes a new claim, and the
+claim is not part of what was submitted.
+
+- `network`: both responses were lost. The rerun returns and checkpoints the job that was already
+  accepted, even when that job still owns the file or has already changed its revision. When a
+  `metadata-retry` has replaced that job since, the journal keeps the retry and the rerun returns it.
+- `http_422`: every target was rejected, for example because the file was busy for a moment. The
+  rerun is judged again. The limit is a rejection stored under a claim generation that the claim
+  never had, which only a hand-written request produces: that operation stays at `http_409`.
+- `claim`: no claim was granted, and no job was accepted for this operation and content.
+- `http_409`: this operation was already submitted with different content, or this account's own
+  earlier claim is still live. Repeat the original content, or wait for the claim to expire.
+
+Never change the manifest or revision of an operation that may have been accepted. Deploy the
+matching API before using a newer client: an older API records the client's lookup as a rejection.
+
 Stop when candidate search is not exact, evidence is incomplete, metadata preview rejects a field,
 or organization preview reports a collision. A `ready` preview uses `organization-submit`; an exact
 `no_op` preview uses only `organization-adopt-no-op`. `status` performs a read; `retry` is valid only for a
 server-reported `recovery_required` checkpoint. Polling and automatic recovery are bounded.
+`response` means that a server response did not match its contract.
 
 ## Collection batch lifecycle
 
@@ -177,16 +195,16 @@ unorganized item at `metadata_accepted`. It preserves the accepted metadata chec
 the verified existing track as `already_organized`; any still-visible source, nonempty reference,
 manifest mismatch, missing front JPEG, or unrelated journal fails closed.
 
-If the user instead explicitly chooses to keep both files and terminally skip the unorganized
-duplicate, do not delete either file and do not hand-edit the journal. Recheck the collision and
+If the user instead explicitly chooses to keep both files and terminally skip the duplicate, in a
+favorites, playlist or unorganized journal, do not delete either file and do not hand-edit the journal. Recheck the collision and
 record that narrow outcome with:
 
 ```sh
 npm run id3:organize -- batch-skip-destination-conflict --api https://service.example/api/v1 --token-file /absolute/private/token --state-file /absolute/private/unorganized-child.json --track-id TRACK_ID
 ```
 
-This command is valid only for the current schema-version-3 unorganized item at
-`metadata_accepted`, with a successful final metadata checkpoint and no organization job. It sends
+This command is valid for the current item of any collection or sweep at `metadata_accepted`, with a
+successful final metadata checkpoint and no organization job. It sends
 a fresh organization preview using the checkpointed result revision and transitions to
 `skipped(destination_conflict)` only when the server still returns that exact error. It never moves
 or deletes media, changes references, or weakens ordinary `batch-skip`. The retained source can be
@@ -232,8 +250,14 @@ missing snapshot.
 cover, metadata, organization submit, and status commands with both `--state-file` and that exact
 `--track-id`. The journal creates all stable operation IDs before mutation, reuses them after a
 lost response, and atomically checkpoints accepted upload/job IDs, result revision, new track ID,
-and server stage. A succeeded item is never selected again; an accepted item is returned for exact
-replay or status readback.
+and server stage. Each cover image gets its own upload operation derived from the journal's cover
+operation and the image, so a different JPEG can replace an upload before metadata submission and
+the same JPEG returns the same upload. `cover-upload` first reads back the upload that the journal
+holds: while the server still has it and it is the same JPEG, the command returns that upload,
+without `expiresAt`, and uploads nothing. Only when the server no longer has it is a new one made, so
+running `cover-upload` again never replaces an upload that a lost `metadata-submit` already used.
+Polling checkpoints every stage that it sees, including a final failure. A succeeded item is never
+selected again; an accepted item is returned for exact replay or status readback.
 
 Only a non-mutating research outcome may be skipped:
 
@@ -242,7 +266,86 @@ npm run id3:organize -- batch-skip --api https://service.example/api/v1 --token-
 ```
 
 Allowed reasons are `ambiguous_release`, `official_evidence_missing`, `unsupported_format`,
-`metadata_incomplete`, and `destination_conflict`. A skip is refused after an accepted mutation.
+`metadata_incomplete`, and `destination_conflict`. A skip is refused after an accepted metadata or
+organization job. An uploaded cover alone does not prevent it: the upload expires unused and its ID
+stays in the journal.
+
+`batch-skip`, `batch-skip-destination-conflict`, and `batch-block` share one more condition: the
+server has no metadata or organization job for the track, from any account, that can still change
+the file. Otherwise they fail with `unfinished_work` and change nothing. The usual cause is a job
+whose response was lost, so first rerun the command that failed with `network`: `metadata-submit`,
+`metadata-retry`, or `organization-submit`, each with its original input. It records the accepted
+job, and the song then continues from there. If the job belongs to another account, wait for it.
+Rerun a lost command even when an ending would be accepted, because a job that has already finished
+does not prevent one.
+
+The check reads the curation inventory for every account's work and this token's own job list. When
+the inventory cannot identify the track's file, for example because its row is tombstoned, only this
+token's jobs are visible, and a queued job of another account does not prevent the ending. Before
+ending a song that disappeared from the library, make sure that no other account is editing it.
+
+Accepted work that cannot finish ends with `batch-block`:
+
+```sh
+npm run id3:organize -- batch-block --api https://service.example/api/v1 --token-file /absolute/private/token --state-file /absolute/private/batch.json --track-id TRACK_ID
+```
+
+It reads the server first and records `blocked` with one of these reasons:
+
+- The organization job ended as `failed` or `conflict`: the server's error code.
+- The metadata job ended as `failed` or `conflict`: the server's error code.
+- The metadata job ended as `recovery_required`: `recovery_required`.
+- A fresh organization preview of the accepted metadata returns an error: the preview's code.
+- The preview is refused, and a fresh read shows another revision (`file_changed`) or no track
+  (`track_missing`). When the preview answers 409 and the read answers 409 or 422, the track ID now
+  names another file, or the file was replaced by one that is not readable audio or is larger than
+  the server's limit: `file_changed`. A preview that answers 422 ends nothing (`http_422`): the file
+  is unchanged, and the server's tag tools failed to read it.
+- The file is unchanged, but the preview is refused because the metadata job stays at `reflecting`
+  with `reflection_mismatch`: `reflection_mismatch`. A job that waits only for its album is not
+  refused; organize it.
+- The file is unchanged, but the metadata job stays at `reflecting` with `reflection_unavailable`,
+  and by the server's own clock its file was saved at least one hour ago: `reflection_unavailable`.
+
+Otherwise it fails with `not_blocked`, or with the failure of the request itself, and changes
+nothing. Accepted jobs, revisions, and stages stay in the journal, and nothing on the server is
+undone. `batch-next` then returns the next item.
+
+A blocked song cannot be reopened, so use the recovery that the server offers first:
+`metadata-retry` for an unsaved failure, `organization-submit` for recorded SQLite contention, and
+`retry` for an organization job at `recovery_required`, which `batch-block` never ends. Before
+blocking on `unsafe_source` or `unsafe_target`, run `organization-preview` again a few minutes
+later: a short storage fault gives the same answer as a path that is really unsafe. For the same
+reason, check that the music library is mounted and complete before blocking on a missing track. The
+server answers 503, which ends nothing, when the music root is no longer the directory that it saw
+at startup, when a file cannot be read in time, or when Gonic is out. It cannot tell an emptied
+library folder, or an unmounted folder below the music root, from deleted songs. After the music root
+is mounted again, restart the server so that it accepts the new directory. Also start the server
+only after the music is mounted: started on an empty mount point, it takes that for the library and
+reports every song as missing. For `reflection_mismatch`
+and `reflection_unavailable`, run `metadata-recheck` and then `metadata-status` first, because a new
+scan can still show the saved values. `batch-block` judges the stage that the journal recorded last,
+so run `metadata-status` whenever the server's stage may have moved on.
+
+What remains after a block:
+
+- `recovery_required` without a saved file: the server could not tell what the file contains. It
+  keeps every later edit off that file until an operator compares the file with its backup. Do not
+  submit the song in another batch before that.
+- `recovery_required` with a saved file: the edit is on disk, and only its verification or its
+  references need attention. Check the tags, favorites, and playlists. An administrator can restore
+  the previous file, or a later batch can edit and organize the song again.
+- `file_changed`: something else changed the file after the last metadata step. Read its current
+  values and start again in a later batch.
+- `reflection_mismatch`: the edit is on disk, but Gonic shows other values. The server keeps later
+  edits off the file until a scan shows the saved values. Compare the tags with Gonic, then recheck
+  the job, or let an administrator restore the previous file.
+- `reflection_unavailable`: the edit is on disk, but the server could not look it up in Gonic. It
+  keeps trying, and keeps later edits off the file until it succeeds. Check the scan and whether
+  Gonic lists the file at its path exactly once.
+- `track_missing`: the track ID or its file no longer exists. Find the file under its new ID, or
+  confirm that it was deleted, and check its favorites and playlists.
+
 Item-local failures leave the next item available. Authentication, authorization, upstream, policy,
 or scope failures stop the batch with all checkpoints preserved; after correcting the cause, an
 explicit `batch-next` resumes the same unfinished item. Concurrency is one journal command at a
@@ -250,7 +353,8 @@ time via the private lock file.
 
 The journal contains only API/credential fingerprints, the frozen selection revision, redacted
 source and display metadata, occurrence indexes, stable operation IDs, opaque server IDs, and
-state/error codes. It never contains the PAT, manifest or evidence body, JPEG/lyrics bytes, or a
+state/error codes. When Gonic gives an unfinished item the ID that a finished item used to have,
+both items keep that ID and commands apply to the unfinished one. It never contains the PAT, manifest or evidence body, JPEG/lyrics bytes, or a
 private media path. `batch-next` and `batch-status` likewise emit only safe display/checkpoint data.
 
 Collection orchestration is strictly sequential. Before research, report only the source kind and
@@ -322,7 +426,9 @@ npm run id3:organize -- sweep-next --api https://service.example/api/v1 --token-
 `sweep-start` captures every immutable snapshot page into mode-`0600` child journals of at most
 1,000 items before processing can begin. An existing capturing parent resumes its bound cursor only
 when the API and credential fingerprints match. Expiry, scope change, malformed/incomplete capture,
-or count mismatch never becomes runnable.
+or count mismatch never becomes runnable. The server's refusal is reported by name:
+`inventory_incomplete` means that the inventory is not ready yet, and `snapshot_capacity` means that
+too many selections are stored; both allow the same command later.
 
 `sweep-next` selects exactly one child/item. A live media-link state of `organized`, `processing`,
 `attention`, or `unknown` records `already_organized`, `deferred_processing`,
