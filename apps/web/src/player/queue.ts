@@ -113,3 +113,45 @@ export function appendQueue(
     order: [...queue.order, ...items.map((_, index) => queue.items.length + index)],
   };
 }
+
+/** Moves an item right behind the current one, so that starting it skips no other song. */
+export function placeNext(queue: PlayerQueue, item: number): PlayerQueue {
+  const current = queue.order[queue.position];
+  if (current === undefined || current === item) return queue;
+  const others = queue.order.filter((entry) => entry !== item);
+  const position = others.indexOf(current);
+  return {
+    ...queue,
+    order: [...others.slice(0, position + 1), item, ...others.slice(position + 1)],
+    position,
+  };
+}
+
+/** Updates descriptive fields only; the same queue is returned when nothing changed. */
+export function refreshQueue(queue: PlayerQueue, songs: readonly MusicEntry[]): PlayerQueue {
+  const updated = new Map(songs.filter((song) => !song.isDir).map((song) => [song.id, song]));
+  let changed = false;
+  const items = queue.items.map((song) => {
+    const fresh = updated.get(song.id);
+    if (!fresh) return song;
+    const next = { ...song };
+    for (const key of [
+      'title',
+      'artist',
+      'album',
+      'artistId',
+      'albumId',
+      'coverArt',
+      'genre',
+      'track',
+      'year',
+    ] as const) {
+      if (fresh[key] === undefined) delete next[key];
+      else Object.assign(next, { [key]: fresh[key] });
+    }
+    if (JSON.stringify(next) === JSON.stringify(song)) return song;
+    changed = true;
+    return next;
+  });
+  return changed ? { ...queue, items } : queue;
+}

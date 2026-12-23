@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MusicEntry } from '@musiclatte/contracts';
+import { createQueue } from '../src/player/queue';
 
 interface PlayerState {
   status: string;
@@ -36,10 +37,9 @@ describe('player state', () => {
   it('should remain loading until audio confirms playback', async () => {
     const player = await moduleAt('player/state.ts');
     const selected = player.reducePlayerState(player.initialPlayerState, {
-      type: 'activate',
-      songs: [song],
-      song,
-      source: 'folder:fixture',
+      type: 'queue',
+      queue: createQueue([song], song.id, 'folder:fixture'),
+      status: 'loading',
     });
 
     expect(selected.status).toBe('loading');
@@ -51,10 +51,9 @@ describe('player state', () => {
   it('should expose a play rejection without reporting playing', async () => {
     const player = await moduleAt('player/state.ts');
     const selected = player.reducePlayerState(player.initialPlayerState, {
-      type: 'activate',
-      songs: [song],
-      song,
-      source: 'search:fixture',
+      type: 'queue',
+      queue: createQueue([song], song.id, 'search:fixture'),
+      status: 'loading',
     });
     const rejected = player.reducePlayerState(selected, {
       type: 'play-rejected',
@@ -70,10 +69,9 @@ describe('player state', () => {
   it('should not replace a media error with a later generic play rejection', async () => {
     const player = await moduleAt('player/state.ts');
     const selected = player.reducePlayerState(player.initialPlayerState, {
-      type: 'activate',
-      songs: [song],
-      song,
-      source: 'folder:fixture',
+      type: 'queue',
+      queue: createQueue([song], song.id, 'folder:fixture'),
+      status: 'loading',
     });
     const failed = player.reducePlayerState(selected, {
       type: 'media-error',
@@ -92,10 +90,9 @@ describe('player state', () => {
   it('should clamp media progress and volume updates', async () => {
     const player = await moduleAt('player/state.ts');
     const selected = player.reducePlayerState(player.initialPlayerState, {
-      type: 'activate',
-      songs: [song],
-      song,
-      source: 'album:fixture',
+      type: 'queue',
+      queue: createQueue([song], song.id, 'album:fixture'),
+      status: 'loading',
     });
     const timed = player.reducePlayerState(selected, {
       type: 'time',
@@ -107,20 +104,5 @@ describe('player state', () => {
     expect(timed.currentTime).toBe(240);
     expect(timed.duration).toBe(240);
     expect(volume.volume).toBe(1);
-  });
-
-  /** Clears authenticated media identity and queue on account teardown. */
-  it('should return to an empty idle state when cleared', async () => {
-    const player = await moduleAt('player/state.ts');
-    const selected = player.reducePlayerState(player.initialPlayerState, {
-      type: 'activate',
-      songs: [song],
-      song,
-      source: 'folder:fixture',
-    });
-
-    expect(player.reducePlayerState(selected, { type: 'clear' })).toEqual(
-      player.initialPlayerState,
-    );
   });
 });

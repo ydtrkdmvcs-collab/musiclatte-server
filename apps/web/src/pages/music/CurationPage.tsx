@@ -13,7 +13,7 @@ import { MusicRow } from '../../music/components/MusicRow';
 import { MetadataAction } from '../../metadata/components/MetadataAction';
 import { CurationInspector } from '../../metadata/components/CurationStatus';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
-import { usePlayer } from '../../player/PlayerProvider';
+import { usePlayer, usePlayFrom } from '../../player/PlayerProvider';
 import { Action } from '../../design/components/Action';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { messages, type Locale } from '../../i18n';
@@ -39,6 +39,7 @@ export function CurationPage({
 }) {
   const copy = messages[locale];
   const player = usePlayer();
+  const playFrom = usePlayFrom();
   const sync = useMetadataSync();
   const client = useMemo(() => createCurationClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const music = useMemo(() => createMusicClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
@@ -120,8 +121,10 @@ export function CurationPage({
     playing.current = controller;
     setPlayError(null);
     try {
-      const song = await music.song(id, controller.signal);
-      if (!controller.signal.aborted) player.activate({ song, songs: [song], source: 'curation' });
+      await playFrom(async (signal) => {
+        const song = await music.song(id, signal);
+        return { song, songs: [song], source: 'curation' };
+      }, controller.signal);
     } catch (cause) {
       if (controller.signal.aborted) return;
       const code = errorCode(cause);

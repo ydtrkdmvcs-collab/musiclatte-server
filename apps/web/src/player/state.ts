@@ -1,4 +1,4 @@
-import { createQueue, currentSong, type PlayerQueue } from './queue';
+import { currentSong, refreshQueue, type PlayerQueue } from './queue';
 import type { MusicEntry } from '@musiclatte/contracts';
 
 export type PlaybackStatus =
@@ -29,13 +29,6 @@ export const initialPlayerState: PlayerState = {
 };
 
 export type PlayerAction =
-  | {
-      type: 'activate';
-      songs: readonly MusicEntry[];
-      song: MusicEntry;
-      source: string;
-      position?: number;
-    }
   | { type: 'queue'; queue: PlayerQueue; status?: PlaybackStatus }
   | { type: 'refreshMetadata'; songs: readonly MusicEntry[] }
   | { type: 'loading' }
@@ -48,8 +41,7 @@ export type PlayerAction =
   | { type: 'play-rejected'; error: Exclude<PlayerError, null> }
   | { type: 'media-error'; error: Exclude<PlayerError, null> }
   | { type: 'ended' }
-  | { type: 'random'; status: RandomStatus }
-  | { type: 'clear' };
+  | { type: 'random'; status: RandomStatus };
 
 function finite(value: number, fallback = 0): number {
   return Number.isFinite(value) && value >= 0 ? value : fallback;
@@ -59,48 +51,9 @@ export function reducePlayerState(state: PlayerState, action: PlayerAction): Pla
   switch (action.type) {
     case 'refreshMetadata': {
       if (!state.queue) return state;
-      const updated = new Map(
-        action.songs.filter((song) => !song.isDir).map((song) => [song.id, song]),
-      );
-      let changed = false;
-      const items = state.queue.items.map((song) => {
-        const fresh = updated.get(song.id);
-        if (!fresh) return song;
-        const next = { ...song };
-        for (const key of [
-          'title',
-          'artist',
-          'album',
-          'artistId',
-          'albumId',
-          'coverArt',
-          'genre',
-          'track',
-          'year',
-        ] as const) {
-          if (fresh[key] === undefined) delete next[key];
-          else Object.assign(next, { [key]: fresh[key] });
-        }
-        if (JSON.stringify(next) === JSON.stringify(song)) return song;
-        changed = true;
-        return next;
-      });
-      if (!changed) return state;
-      const queue = { ...state.queue, items };
+      const queue = refreshQueue(state.queue, action.songs);
+      if (queue === state.queue) return state;
       return { ...state, queue, current: currentSong(queue) };
-    }
-    case 'activate': {
-      const queue = createQueue(action.songs, action.song.id, action.source, action.position);
-      return {
-        ...state,
-        queue,
-        current: currentSong(queue),
-        status: 'loading',
-        currentTime: 0,
-        duration: finite(action.song.duration ?? 0),
-        error: null,
-        randomStatus: 'idle',
-      };
     }
     case 'queue': {
       const current = currentSong(action.queue);
@@ -143,7 +96,5 @@ export function reducePlayerState(state: PlayerState, action: PlayerAction): Pla
       return { ...state, status: 'ended', currentTime: state.duration };
     case 'random':
       return { ...state, randomStatus: action.status };
-    case 'clear':
-      return initialPlayerState;
   }
 }

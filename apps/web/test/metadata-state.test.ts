@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MetadataChange, MetadataChangesPage, MusicEntry } from '@musiclatte/contracts';
 import { initialPlayerState, reducePlayerState, type PlayerAction } from '../src/player/state';
-import { setRepeat, setShuffle } from '../src/player/queue';
+import { createQueue, setRepeat, setShuffle } from '../src/player/queue';
 import { ApiError } from '../src/auth/client';
 
 afterEach(() => vi.useRealTimers());
@@ -109,11 +109,8 @@ describe('metadata synchronization state', () => {
     };
     const two: MusicEntry = { id: 'two', title: 'Second', isDir: false };
     let state = reducePlayerState(initialPlayerState, {
-      type: 'activate',
-      song: one,
-      songs: [one, two, one],
-      source: 'playlist:one@revision',
-      position: 2,
+      type: 'queue',
+      queue: createQueue([one, two, one], one.id, 'playlist:one@revision', 2),
     });
     state = {
       ...state,
