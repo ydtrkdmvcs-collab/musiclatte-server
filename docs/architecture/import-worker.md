@@ -22,7 +22,7 @@ Schema v4 migrates v3 rather than editing its released migration. The MediaLink 
 without changing existing keys, revisions or gonic IDs. `gonic_song_id` can be null only when
 availability is `unavailable`. Migration disables foreign-key enforcement only for the table rebuild,
 checks every foreign key before commit, then enables enforcement before returning the connection.
-A pending link cannot satisfy `finishRegistration`.
+Only `commitImportRegistration` makes it available, together with the item's `ready` stage.
 
 `import_attempts` retains attempt number, an opaque staging-directory key, pinned engine version,
 start time and cleanup acknowledgement. The partial cleanup index excludes historical cleaned rows.

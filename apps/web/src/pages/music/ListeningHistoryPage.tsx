@@ -29,7 +29,6 @@ export function ListeningHistoryPage({
   base,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   canStream,
   sections,
 }: {
@@ -38,7 +37,6 @@ export function ListeningHistoryPage({
   base: string;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated(): void;
   canStream: boolean;
   sections: MusicSectionAvailability;
 }) {
@@ -79,8 +77,7 @@ export function ListeningHistoryPage({
         },
         (reason) => {
           if (!abort.signal.aborted) {
-            if (errorCode(reason) === 'unauthenticated') onUnauthenticated();
-            else setError(errorCode(reason));
+            setError(errorCode(reason));
           }
         },
       )
@@ -88,7 +85,7 @@ export function ListeningHistoryPage({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [kind, range, reader, onUnauthenticated]);
+  }, [kind, range, reader]);
   useEffect(() => {
     const updated = () => setRefresh((value) => value + 1);
     window.addEventListener('musiclatte:listening-recorded', updated);
@@ -109,13 +106,13 @@ export function ListeningHistoryPage({
             setRows((previous) =>
               previous.map((row) => (row.songId === id ? { ...row, song } : row)),
             );
-        } catch (reason) {
-          if (!abort.signal.aborted && errorCode(reason) === 'unauthenticated') onUnauthenticated();
+        } catch {
+          // The row keeps what it already shows.
         }
       }),
     );
     return () => abort.abort();
-  }, [versions, music, onUnauthenticated]);
+  }, [versions, music]);
   async function more() {
     if (!cursor || moreLoading) return;
     setMoreLoading(true);
@@ -132,8 +129,7 @@ export function ListeningHistoryPage({
       }
     } catch (reason) {
       if (!signal.aborted) {
-        if (errorCode(reason) === 'unauthenticated') onUnauthenticated();
-        else setMoreError(errorCode(reason));
+        setMoreError(errorCode(reason));
       }
     } finally {
       if (!signal.aborted) setMoreLoading(false);

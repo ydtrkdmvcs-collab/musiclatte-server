@@ -36,6 +36,7 @@ import { defaultOrganizationSelectionLimits } from '../automation/config.js';
 import { captureMetadataReferences, decodeMetadataReferences } from './reference-check.js';
 import { restoreMetadataReferencesForSuccessor } from './reference-restoration.js';
 import { transientSqliteContention } from '../storage/sqlite-contention.js';
+import { createTrackLineage } from '../storage/track-lineage.js';
 
 type Principal = Awaited<ReturnType<typeof verifyAccessTokenPrincipal>>;
 
@@ -73,101 +74,7 @@ export function createOrganizationService(service: SessionService) {
     vault: automation.vault,
   });
   const db = automation.database.connection;
-  const successorLineage = (oldTrackId: string, newTrackId: string) => {
-    type Edge = {
-      itemId: string;
-      libraryId: string;
-      mediaLinkId: string;
-      oldTrackId: string;
-      newTrackId: string;
-      displacedTrackId: string | null;
-    };
-    type Path = { traversed: string[]; predecessorTrackIds: string[]; edges: Edge[] };
-    const paths: Path[] = [];
-    const stack: Array<{
-      trackId: string;
-      traversed: string[];
-      predecessorTrackIds: string[];
-      edges: Edge[];
-    }> = [{ trackId: oldTrackId, traversed: [], predecessorTrackIds: [], edges: [] }];
-    while (stack.length) {
-      const current = stack.pop()!;
-      if (current.edges.length >= 16) continue;
-      const rows = db
-        .prepare(
-          "SELECT i.id AS itemId,j.library_id AS libraryId,i.media_link_id AS mediaLinkId,i.old_track_id AS oldTrackId,i.new_track_id AS newTrackId,r.displaced_track_id AS displacedTrackId FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id LEFT JOIN organization_target_replacements r ON r.item_id=i.id WHERE (i.old_track_id=? OR r.displaced_track_id=?) AND i.stage='succeeded' ORDER BY i.stage_changed_at,i.id",
-        )
-        .all(current.trackId, current.trackId) as Edge[];
-      for (const edge of rows) {
-        if (
-          (edge.oldTrackId !== current.trackId && edge.displacedTrackId !== current.trackId) ||
-          current.traversed.includes(edge.newTrackId)
-        )
-          continue;
-        const next: Path = {
-          traversed: [...current.traversed, current.trackId],
-          predecessorTrackIds: [
-            ...new Set(
-              [
-                ...current.predecessorTrackIds,
-                current.trackId,
-                edge.oldTrackId,
-                edge.displacedTrackId,
-              ].filter((trackId): trackId is string => trackId !== null),
-            ),
-          ],
-          edges: [...current.edges, edge],
-        };
-        if (edge.newTrackId === newTrackId) paths.push(next);
-        else
-          stack.push({
-            trackId: edge.newTrackId,
-            traversed: next.traversed,
-            predecessorTrackIds: next.predecessorTrackIds,
-            edges: next.edges,
-          });
-      }
-    }
-    if (paths.length !== 1) return null;
-    const path = paths[0]!;
-    if (new Set(path.edges.map(({ libraryId }) => libraryId)).size !== 1) return null;
-    return {
-      ...path.edges.at(-1)!,
-      predecessorTrackIds: path.predecessorTrackIds,
-    };
-  };
-  const matchesSuccessorBinding = (
-    successor: { libraryId: string; mediaLinkId: string; newTrackId: string },
-    resolved: { libraryId: string; mediaLinkId: string },
-  ) => {
-    if (resolved.libraryId !== successor.libraryId) return false;
-    if (resolved.mediaLinkId === successor.mediaLinkId) return true;
-    type Handoff = { libraryId: string; mediaLinkId: string };
-    type Path = { mediaLinkId: string; traversed: string[]; depth: number };
-    const matches: Path[] = [];
-    const stack: Path[] = [{ mediaLinkId: successor.mediaLinkId, traversed: [], depth: 0 }];
-    while (stack.length) {
-      const current = stack.pop()!;
-      if (current.depth >= 16) continue;
-      const rows = db
-        .prepare(
-          "SELECT j.library_id AS libraryId,i.media_link_id AS mediaLinkId FROM organization_target_replacements r JOIN organization_items i ON i.id=r.item_id JOIN organization_jobs j ON j.id=i.job_id WHERE r.displaced_media_link_id=? AND r.displaced_track_id=? AND i.new_track_id=? AND i.stage='succeeded' ORDER BY i.stage_changed_at,i.id",
-        )
-        .all(current.mediaLinkId, successor.newTrackId, successor.newTrackId) as Handoff[];
-      for (const row of rows) {
-        if (row.libraryId !== successor.libraryId || current.traversed.includes(row.mediaLinkId))
-          continue;
-        const next = {
-          mediaLinkId: row.mediaLinkId,
-          traversed: [...current.traversed, current.mediaLinkId],
-          depth: current.depth + 1,
-        };
-        if (row.mediaLinkId === resolved.mediaLinkId) matches.push(next);
-        else stack.push(next);
-      }
-    }
-    return matches.length === 1;
-  };
+  const lineage = createTrackLineage(db);
   const hash = (purpose: string, value: unknown) =>
     createHash('sha256')
       .update(service.sign(`organization-${purpose}`, JSON.stringify(canonical(value))))
@@ -426,14 +333,11 @@ export function createOrganizationService(service: SessionService) {
       } catch {
         throw new ApiError(422, 'invalid_request');
       }
-      const successor = successorLineage(body.trackId, body.newTrackId);
-      if (!successor || !principal.allowedLibraries.includes(successor.libraryId))
-        throw new ApiError(422, 'invalid_request');
-      const identityReused = body.trackId === body.newTrackId;
-      if (identityReused && successor.displacedTrackId !== body.trackId)
+      const succession = lineage.trace(body.trackId, body.newTrackId);
+      if (!succession || !principal.allowedLibraries.includes(succession.libraryId))
         throw new ApiError(422, 'invalid_request');
       const resolved = await provider.resolver.resolve(principal, body.newTrackId, 'read');
-      if (!matchesSuccessorBinding(successor, resolved)) throw new ApiError(409, 'conflict');
+      if (!succession.holds(resolved)) throw new ApiError(409, 'conflict');
       await revalidateMetadataPrincipal(service, principal);
       try {
         const restored = await restoreMetadataReferencesForSuccessor({
@@ -441,8 +345,7 @@ export function createOrganizationService(service: SessionService) {
           username: principal.identity.username,
           baseline,
           newTrackId: body.newTrackId,
-          predecessorTrackIds: successor.predecessorTrackIds,
-          allowIdentityReuse: identityReused,
+          predecessorTrackIds: succession.predecessorTrackIds,
           ...(signal ? { signal } : {}),
         });
         await revalidateMetadataPrincipal(service, principal);

@@ -28,14 +28,12 @@ function makeSUT() {
         : { schemaVersion: 1, scanning: false, count: 0 },
     );
   };
-  const onUnauthenticated = vi.fn();
   render(
     <ScanSettingsPanel
       locale="en"
       fetcher={fetcher}
       apiOrigin=""
       csrfToken="synthetic"
-      onUnauthenticated={onUnauthenticated}
       onRetryCapabilities={() => {}}
     />,
   );
@@ -67,6 +65,34 @@ it('rejects an interval shorter than fifteen minutes', async () => {
     ).toBe(true),
   );
   expect(s.calls.some((c) => c.init?.method === 'PUT')).toBe(false);
+});
+
+/** A stale write proof means the session changed, so permissions must be read again. */
+it('should read permissions again after the server rejects the write proof', async () => {
+  const onRetryCapabilities = vi.fn();
+  const settings = { schemaVersion: 1, enabled: false, intervalMinutes: 360 };
+  render(
+    <ScanSettingsPanel
+      locale="en"
+      fetcher={async (input, init) => {
+        if (init?.method === 'POST')
+          return Response.json(
+            { schemaVersion: 1, error: { code: 'csrf_rejected', retryable: false } },
+            { status: 403 },
+          );
+        return Response.json(
+          String(input).endsWith('/schedule')
+            ? { ...settings, nextRunAt: null, lastStartedAt: null, lastError: null }
+            : { schemaVersion: 1, scanning: false, count: 0 },
+        );
+      }}
+      apiOrigin=""
+      csrfToken="stale"
+      onRetryCapabilities={onRetryCapabilities}
+    />,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Scan now' }));
+  await waitFor(() => expect(onRetryCapabilities).toHaveBeenCalled());
 });
 
 /** Ordinary users keep personal tokens without mounting privileged settings or their clients. */

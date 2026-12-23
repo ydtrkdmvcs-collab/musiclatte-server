@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import {
   favoriteIdSchema,
   favoriteRequestSchemas,
@@ -7,36 +7,10 @@ import {
   type FavoriteSongSetRequest,
   type FavoriteSongsResponse,
 } from '@musiclatte/contracts';
-import { cookieMutation, requireJSON } from '../../auth/csrf.js';
-import { requiredCredentials } from '../../auth/guards.js';
+import { withSession } from '../../auth/authenticated-request.js';
 import type { SessionService } from '../../auth/session-service.js';
 import { createFavoritesService } from '../../collections/favorites-service.js';
 import { libraryRead } from '../../music/library-service.js';
-
-async function favoriteMutation<T>(
-  request: FastifyRequest,
-  service: SessionService,
-  work: (
-    verified: Awaited<ReturnType<SessionService['verify']>>,
-    signal: AbortSignal,
-  ) => Promise<T>,
-): Promise<T> {
-  const auth = requiredCredentials(request, service);
-  requireJSON(request);
-  if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  request.raw.once('aborted', abort);
-  if (request.raw.destroyed) abort();
-  try {
-    const verified = await service.verify(auth.token, auth.scheme, { signal: controller.signal });
-    const result = await work(verified, controller.signal);
-    service.find(auth.token, auth.scheme);
-    return result;
-  } finally {
-    request.raw.off('aborted', abort);
-  }
-}
 
 export function registerFavoriteSongRoutes(app: FastifyInstance, service: SessionService) {
   const favorites = createFavoritesService(service);
@@ -65,8 +39,8 @@ export function registerFavoriteSongRoutes(app: FastifyInstance, service: Sessio
         response: { 200: favoriteResponseSchemas.set },
       },
     },
-    async (request) =>
-      favoriteMutation(request, service, (verified, signal) =>
+    async (request, reply) =>
+      withSession(service, request, reply, { write: true }, (verified, signal) =>
         favorites.set(verified, request.params.id, request.body, signal),
       ),
   );

@@ -33,11 +33,9 @@ function codeOf(error: unknown): ApiErrorCode {
 
 export function createFavoritesStore({
   client,
-  onUnauthenticated,
   onCountChanged = () => undefined,
 }: {
   client: Pick<FavoritesClient, 'read' | 'set'>;
-  onUnauthenticated: () => void;
   onCountChanged?: () => void;
 }) {
   let state: FavoritesState = {
@@ -110,8 +108,7 @@ export function createFavoritesStore({
       )
         return;
       const code = codeOf(error);
-      if (code === 'unauthenticated') onUnauthenticated();
-      else emit({ loading: false, error: code });
+      emit({ loading: false, error: code });
     }
   }
 
@@ -160,7 +157,6 @@ export function createFavoritesStore({
         const code = codeOf(error);
         if (code === 'unauthenticated') {
           emit({ songStates: songStatesWith(song.id) });
-          onUnauthenticated();
           return;
         }
         failed.set(song.id, { song, desired });

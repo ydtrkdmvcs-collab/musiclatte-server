@@ -348,7 +348,6 @@ it('should refresh open details only when the current track metadata generation 
     coverUrl: (id: string) => `/covers/${id}?v=${state.version}`,
     locale: 'en' as const,
     onClose: vi.fn(),
-    onUnauthenticated: vi.fn(),
   };
   const view = render(<TrackDetailsDialog {...props} />);
   expect(await screen.findByText('2024')).toBeTruthy();

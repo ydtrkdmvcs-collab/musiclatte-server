@@ -53,7 +53,6 @@ it('should record actual playback and repeat-one as distinct instances', async (
       fetcher={fetcher}
       apiOrigin=""
       audioFactory={() => audio}
-      onUnauthenticated={() => {}}
       listening={{ enabled: true, scope: 'account-one', csrfToken: 'fixture' }}
     >
       <Probe />
@@ -88,7 +87,7 @@ it('should keep playback intact when recording is disabled or fails', async () =
   const fetcher = vi.fn<typeof fetch>(async () =>
     Response.json({ error: { code: 'invalid_request' } }, { status: 400 }),
   );
-  const props = { fetcher, apiOrigin: '', audioFactory: () => audio, onUnauthenticated: () => {} };
+  const props = { fetcher, apiOrigin: '', audioFactory: () => audio };
   const rendered = render(
     <PlayerProvider {...props} listening={{ enabled: false, scope: 'one', csrfToken: 'fixture' }}>
       <Probe />
@@ -139,8 +138,7 @@ it('should discard pending recording when the account scope changes', async () =
       resolve = done;
     });
   };
-  const onUnauthenticated = () => {};
-  const props = { fetcher, apiOrigin: '', audioFactory: () => audio, onUnauthenticated };
+  const props = { fetcher, apiOrigin: '', audioFactory: () => audio };
   const page = render(
     <PlayerProvider {...props} listening={{ enabled: true, scope: 'one', csrfToken: 'first' }}>
       <Probe />

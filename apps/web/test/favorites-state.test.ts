@@ -41,7 +41,6 @@ describe('favorites state', () => {
       .mockResolvedValueOnce({ schemaVersion: 1, id: song.id, starred: true, song });
     const store = createFavoritesStore({
       client: { read: vi.fn().mockResolvedValue({ schemaVersion: 1, songs: [] }), set },
-      onUnauthenticated: vi.fn(),
     });
     await store.setScope({ accountId: 'listener-a', csrfToken: 'csrf-a', enabled: true });
 
@@ -72,7 +71,6 @@ describe('favorites state', () => {
         read: vi.fn().mockResolvedValue({ schemaVersion: 1, songs: [other, song] }),
         set: vi.fn(() => write.promise),
       },
-      onUnauthenticated: vi.fn(),
     });
     await store.setScope({ accountId: 'listener-a', csrfToken: 'csrf-a', enabled: true });
     expect(store.getSnapshot().songs.map((entry: MusicEntry) => entry.id)).toEqual([
@@ -103,7 +101,6 @@ describe('favorites state', () => {
       .mockResolvedValueOnce({ schemaVersion: 1, songs: [] });
     const store = createFavoritesStore({
       client: { read, set: vi.fn() },
-      onUnauthenticated: vi.fn(),
     });
     const obsolete = store.setScope({
       accountId: 'listener-a',

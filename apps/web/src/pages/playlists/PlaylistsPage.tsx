@@ -39,7 +39,6 @@ export function PlaylistsPage({
   locale,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   canWrite,
   csrfToken,
 }: {
@@ -47,7 +46,6 @@ export function PlaylistsPage({
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
   canWrite: boolean;
   csrfToken: string;
 }) {
@@ -71,7 +69,6 @@ export function PlaylistsPage({
     playlists: playlists ?? [],
     client,
     generation: JSON.stringify([attempt, metadata.state.version]),
-    onUnauthenticated,
   });
   const coverUrl = (id: string) =>
     metadata.client ? metadata.coverUrl(id) : `${apiOrigin}${mediaRoutes.cover(id)}`;
@@ -105,10 +102,6 @@ export function PlaylistsPage({
       (error) => {
         if (!current) return;
         const code = error instanceof ApiError ? error.code : 'internal_error';
-        if (code === 'unauthenticated') {
-          onUnauthenticated();
-          return;
-        }
         setState((previous) => ({ ...previous, error: code, loading: false }));
       },
     );
@@ -116,7 +109,7 @@ export function PlaylistsPage({
       current = false;
       controller.abort();
     };
-  }, [attempt, client, onUnauthenticated]);
+  }, [attempt, client]);
 
   useEffect(() => {
     document.title = `${copy['playlists.title']} · Musiclatte`;
@@ -217,8 +210,6 @@ export function PlaylistsPage({
               invalidateAccountSummary();
               retry((value) => value + 1);
             } catch (error) {
-              if (error instanceof ApiError && error.code === 'unauthenticated')
-                onUnauthenticated();
               throw error;
             }
           }}

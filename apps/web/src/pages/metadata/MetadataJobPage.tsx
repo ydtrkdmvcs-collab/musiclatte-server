@@ -5,7 +5,6 @@ import type { MetadataJob } from '@musiclatte/contracts';
 import { Action } from '../../design/components/Action';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { messages } from '../../i18n';
-import { ApiError } from '../../auth/client';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
 import { useMetadataUI } from '../../metadata/MetadataUIProvider';
 import { MetadataJobStatus } from '../../metadata/components/MetadataJobStatus';
@@ -38,8 +37,7 @@ export function MetadataJobPage({ jobId }: { jobId: string }) {
         else sync.refresh();
       } catch (reason) {
         if (controller.signal.aborted) return;
-        if (reason instanceof ApiError && reason.code === 'unauthenticated') ui.onUnauthenticated();
-        else setError(true);
+        setError(true);
       }
     };
     void poll();
@@ -47,7 +45,7 @@ export function MetadataJobPage({ jobId }: { jobId: string }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [jobId, attempt, sync.client, ui.canHistory, ui.onUnauthenticated, sync.refresh]);
+  }, [jobId, attempt, sync.client, ui.canHistory, sync.refresh]);
   useEffect(() => {
     document.title = `${copy['metadata.job']} · Musiclatte`;
   }, [copy]);
@@ -85,7 +83,6 @@ export function MetadataJobPage({ jobId }: { jobId: string }) {
               client={sync.client}
               csrfToken={ui.csrfToken}
               onSubmitted={ui.accept}
-              onUnauthenticated={ui.onUnauthenticated}
             />
           )}
           {job &&
@@ -96,7 +93,6 @@ export function MetadataJobPage({ jobId }: { jobId: string }) {
                 client={sync.client}
                 csrfToken={ui.csrfToken}
                 onSubmitted={ui.accept}
-                onUnauthenticated={ui.onUnauthenticated}
                 onRefresh={() => setAttempt((n) => n + 1)}
                 onEdit={ui.open}
                 canEdit={ui.canEdit}

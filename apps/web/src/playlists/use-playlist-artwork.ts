@@ -11,12 +11,10 @@ export function usePlaylistArtwork({
   playlists,
   client,
   generation,
-  onUnauthenticated,
 }: {
   playlists: readonly PlaylistSummary[];
   client: ReturnType<typeof createPlaylistClient>;
   generation: string;
-  onUnauthenticated: () => void;
 }) {
   const root = useRef<HTMLUListElement>(null);
   const cache = useMemo(() => new Map<string, ArtworkState>(), [client, generation]);
@@ -62,10 +60,7 @@ export function usePlaylistArtwork({
         .catch((error) => {
           if (!active || signal.aborted) return;
           cache.set(key, missing);
-          if (errorCode(error) === 'unauthenticated') {
-            active = false;
-            onUnauthenticated();
-          }
+          if (errorCode(error) === 'unauthenticated') active = false;
         })
         .finally(() => {
           if (!active || signal.aborted) return;
@@ -100,7 +95,7 @@ export function usePlaylistArtwork({
       if (pendingKey && cache.get(pendingKey)?.loading) cache.delete(pendingKey);
       visible.clear();
     };
-  }, [cache, client, signature, onUnauthenticated]);
+  }, [cache, client, signature]);
   return {
     root,
     get: (playlist: PlaylistSummary) =>

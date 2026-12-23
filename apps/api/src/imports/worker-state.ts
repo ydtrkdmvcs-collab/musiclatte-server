@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import type { ManagementDatabase } from '../storage/database.js';
-import { createImportRepository, type ImportStage } from '../storage/import-repository.js';
+import { createImportRepository } from '../storage/import-repository.js';
+import { createMediaLinkChanges } from '../storage/media-link-repository.js';
 import { validateRelativeKey } from './policy.js';
+import { RegistrationFailure } from './registration-cycle.js';
 
 export interface PublishIntent {
   fileKey: string;
@@ -11,7 +14,35 @@ export interface PublishIntent {
   disposition: 'new' | 'duplicate';
 }
 
-/** Synchronous lease-fenced transactions; no process or filesystem work is performed here. */
+/** Ends registering as ready. The caller owns the registration lease and the transaction. */
+export function commitImportRegistration(
+  db: DatabaseSync,
+  item: { id: string; mediaId: string; libraryId: string; relativeFileKey: string },
+  songId: string,
+  at: number,
+) {
+  const current = db
+    .prepare(
+      "SELECT 1 FROM import_items i JOIN media_links m ON m.id=i.media_link_id JOIN import_jobs j ON j.id=i.job_id WHERE i.id=? AND i.stage='registering' AND m.id=? AND m.relative_file_key=? AND m.library_id=? AND j.library_id=m.library_id",
+    )
+    .get(item.id, item.mediaId, item.relativeFileKey, item.libraryId);
+  if (!current) throw new RegistrationFailure('registration_conflict');
+  createMediaLinkChanges(db).register({ id: item.mediaId, songId, at, replaceSong: true });
+  const event = db
+    .prepare(
+      'UPDATE download_events SET registered_at=? WHERE import_item_id=? AND registered_at IS NULL',
+    )
+    .run(at, item.id);
+  if (event.changes !== 1) throw new RegistrationFailure('registration_conflict');
+  db.prepare(
+    "UPDATE import_items SET stage='ready',ready_at=?,stage_changed_at=?,lease_owner=NULL,lease_expires_at=NULL WHERE id=?",
+  ).run(at, at, item.id);
+  db.prepare('DELETE FROM registration_attempts WHERE item_id=?').run(item.id);
+}
+
+/**
+ * The import item state machine: every stage change after creation except cancelling queued work.
+ * Synchronous lease-fenced transactions; no process or filesystem work is performed here. */
 export function createWorkerLedger(
   database: ManagementDatabase,
   clock: () => number,
@@ -20,6 +51,7 @@ export function createWorkerLedger(
 ) {
   const db = database.connection;
   const imports = createImportRepository({ database, clock });
+  const links = createMediaLinkChanges(db);
   const now = () => {
     const value = clock();
     if (!Number.isSafeInteger(value) || value < 0 || !Number.isSafeInteger(value + leaseMs))
@@ -136,14 +168,29 @@ export function createWorkerLedger(
     },
     advance(
       id: string,
-      stage: ImportStage,
+      stage: 'downloading' | 'postprocessing',
       observed?: { title: string; channel: string; channelId: string },
     ) {
-      return imports.advanceItem({
-        itemId: id,
-        workerId: owner,
-        stage,
-        ...(observed ? { observed } : {}),
+      database.transaction(() => {
+        const row = assertOwned(id);
+        const at = now();
+        if (stage === 'downloading') {
+          if (
+            row.stage !== 'resolving' ||
+            !observed?.title ||
+            !observed.channel ||
+            !observed.channelId
+          )
+            throw new Error('worker_transition_invalid');
+          db.prepare(
+            "UPDATE import_items SET stage='downloading',stage_changed_at=?,downloading_at=?,observed_title=?,observed_channel=?,observed_channel_id=? WHERE id=?",
+          ).run(at, at, observed.title, observed.channel, observed.channelId, id);
+          return;
+        }
+        if (row.stage !== 'downloading' || observed) throw new Error('worker_transition_invalid');
+        db.prepare(
+          "UPDATE import_items SET stage='postprocessing',stage_changed_at=?,postprocessing_at=? WHERE id=?",
+        ).run(at, at, id);
       });
     },
     saveIntent(id: string, value: PublishIntent) {
@@ -201,27 +248,22 @@ export function createWorkerLedger(
         if (!value || row.stage !== 'publishing') throw new Error('worker_transition_invalid');
         const job = imports.getJob(String(row.job_id))!;
         const at = now();
-        let media = db
-          .prepare('SELECT id FROM media_links WHERE library_id=? AND relative_file_key=?')
-          .get(job.libraryId, value.fileKey);
-        if (!media) {
-          db.prepare(
-            "INSERT INTO media_links(id,library_id,relative_file_key,gonic_song_id,revision,availability,created_at) VALUES(?,?,?,NULL,1,'unavailable',?)",
-          ).run(value.mediaLinkId, job.libraryId, value.fileKey, at);
-          media = { id: value.mediaLinkId };
-        } else if (!duplicate && job.accountDirectory !== undefined) {
-          db.prepare(
-            "UPDATE media_links SET revision=revision+1,availability='unavailable',validated_at=NULL WHERE id=?",
-          ).run(media.id!);
-        }
+        const media = links.publish({
+          id: value.mediaLinkId,
+          libraryId: job.libraryId,
+          relativeFileKey: value.fileKey,
+          at,
+        });
+        if (!media.created && !duplicate && job.accountDirectory !== undefined)
+          links.republish(media.id);
         if (!duplicate)
           db.prepare(
             "INSERT INTO download_events(id,import_item_id,media_link_id,provenance,identity_key,library_id,download_completed_at) VALUES(?,?,?,'musiclatte',?,?,?)",
-          ).run(value.eventId, id, media.id!, job.identityKey, job.libraryId, at);
+          ).run(value.eventId, id, media.id, job.identityKey, job.libraryId, at);
         db.prepare('UPDATE import_publish_intents SET completed_at=? WHERE item_id=?').run(at, id);
         db.prepare(
           'UPDATE import_items SET stage=?,media_link_id=?,stage_changed_at=?,registering_at=?,lease_owner=NULL,lease_expires_at=NULL WHERE id=?',
-        ).run(duplicate ? 'duplicate' : 'registering', media.id!, at, duplicate ? null : at, id);
+        ).run(duplicate ? 'duplicate' : 'registering', media.id, at, duplicate ? null : at, id);
         return imports.getJob(job.id)!;
       });
     },
@@ -254,9 +296,7 @@ export function createWorkerLedger(
         : null;
     },
     markManagedUnavailable(mediaLinkId: string) {
-      db.prepare(
-        "UPDATE media_links SET availability='unavailable',revision=revision+1,validated_at=? WHERE id=? AND availability<>'unavailable'",
-      ).run(now(), mediaLinkId);
+      links.markUnavailable(mediaLinkId, now());
     },
     cleaned(stagingKey: string) {
       db.prepare(

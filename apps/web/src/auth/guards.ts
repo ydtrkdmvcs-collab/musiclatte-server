@@ -5,6 +5,8 @@ import { isImportsPath } from '../imports/routes';
 import { musicRoute, parseSearchReturnTo } from '../music/queries';
 import { playlistRoute } from '../playlists/routes';
 import { isFavoritesPath } from '../favorites/routes';
+import { listeningRoute } from '../listening/routes';
+import { mixRoute } from '../mixes/routes';
 /** Only implemented canonical relative routes can be restored after authentication. */
 export function safeReturnPath(
   value: string | null | undefined,
@@ -19,6 +21,8 @@ export function safeReturnPath(
   if (value === `${base}settings` || isImportsPath(value, base)) return value;
   if (isRecentPath(value, base)) return value;
   if (isFavoritesPath(value, base)) return value;
+  // These pages keep their filters in memory, so a query is never part of their address.
+  if (!value.includes('?') && (listeningRoute(value, base) || mixRoute(value, base))) return value;
   const playlist = playlistRoute(value, base);
   if (playlist) return value;
   const route = musicRoute(value, base);

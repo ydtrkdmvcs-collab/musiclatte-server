@@ -129,7 +129,7 @@ describe('organization state batch store', () => {
         changedAt: null,
       })),
     }));
-    const store = createOrganizationStateStore({ load, onUnauthenticated: vi.fn() });
+    const store = createOrganizationStateStore({ load });
     store.subscribe('song', vi.fn())();
     await tick();
     expect(load).not.toHaveBeenCalled();
@@ -165,7 +165,6 @@ describe('organization state batch store', () => {
           })),
         };
       },
-      onUnauthenticated: vi.fn(),
       now: () => 1000,
     });
     const listeners = Array.from({ length: 302 }, (_, index) =>
@@ -212,7 +211,6 @@ describe('organization state batch store', () => {
           })),
         };
       },
-      onUnauthenticated: vi.fn(),
       now: () => now,
       staleMs: 100,
     });
@@ -274,7 +272,6 @@ describe('organization state batch store', () => {
           })),
         };
       },
-      onUnauthenticated: vi.fn(),
       now: () => now,
       staleMs: 100,
     });
@@ -303,22 +300,18 @@ describe('organization state batch store', () => {
     store.dispose();
   });
 
-  /** Only an authentication failure expires the session; other transport errors remain local. */
-  it('should forward unauthenticated status failures without escalating forbidden errors', async () => {
-    const onUnauthenticated = vi.fn();
-    let error: ApiError = new ApiError('forbidden');
+  /** A failed status stays on its own row and can be read again. */
+  it('should keep a failed status local and retry it', async () => {
+    const load = vi.fn(async () => Promise.reject(new ApiError('forbidden')));
     const store = createOrganizationStateStore({
-      load: async () => Promise.reject(error),
-      onUnauthenticated,
+      load,
     });
     const unsubscribe = store.subscribe('song', vi.fn());
     await tick();
     expect(store.getSnapshot('song').phase).toBe('error');
-    expect(onUnauthenticated).not.toHaveBeenCalled();
-    error = new ApiError('unauthenticated');
     store.refresh('song');
     await tick();
-    expect(onUnauthenticated).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(2);
     unsubscribe();
     store.dispose();
   });
@@ -356,7 +349,6 @@ describe('organization state batch store', () => {
         fetcher={fetcher}
         apiOrigin=""
         csrfToken={csrfToken}
-        onUnauthenticated={vi.fn()}
       >
         <OrganizationProbe trackId="song" />
       </MetadataSyncProvider>
@@ -422,7 +414,6 @@ describe('organization state batch store', () => {
         fetcher={fetcher}
         apiOrigin=""
         csrfToken="synthetic-csrf"
-        onUnauthenticated={vi.fn()}
       >
         <OrganizationProbe trackId="one" />
       </MetadataSyncProvider>,
@@ -453,7 +444,6 @@ describe('metadata player integration', () => {
         : new Promise((resolve) => {
             finish = resolve;
           });
-    const expire = vi.fn();
     const tree = (scope: string) => (
       <MetadataSyncProvider
         scope={scope}
@@ -461,14 +451,8 @@ describe('metadata player integration', () => {
         fetcher={fetcher}
         apiOrigin=""
         csrfToken="synthetic-csrf"
-        onUnauthenticated={expire}
       >
-        <PlayerProvider
-          fetcher={fetcher}
-          apiOrigin=""
-          audioFactory={() => audio}
-          onUnauthenticated={expire}
-        >
+        <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
           <PlayerProbe />
         </PlayerProvider>
       </MetadataSyncProvider>
@@ -488,7 +472,6 @@ describe('metadata player integration', () => {
     expect(audio.currentTime).toBe(73);
     expect(audio.src).toBe(source);
     expect(audio.load).toHaveBeenCalledTimes(1);
-    expect(expire).not.toHaveBeenCalled();
   });
   /** The normal signed-in router connects verified invalidation to each existing list consumer. */
   it.each(['favorites', 'playlist', 'recent'] as const)(
@@ -616,7 +599,6 @@ describe('metadata player integration', () => {
         },
       });
     };
-    const expired = () => {};
     render(
       <MetadataSyncProvider
         scope="browse-scope"
@@ -624,14 +606,8 @@ describe('metadata player integration', () => {
         fetcher={fetcher}
         apiOrigin=""
         csrfToken="synthetic-csrf"
-        onUnauthenticated={expired}
       >
-        <PlayerProvider
-          fetcher={fetcher}
-          apiOrigin=""
-          audioFactory={() => new AudioFixture()}
-          onUnauthenticated={expired}
-        >
+        <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => new AudioFixture()}>
           <SelectionProvider>
             <SelectionCountProbe />
             <MusicPage
@@ -640,7 +616,6 @@ describe('metadata player integration', () => {
               locale="en"
               fetcher={fetcher}
               apiOrigin=""
-              onUnauthenticated={expired}
               canStream={false}
               canRandom={false}
               canWritePlaylists={false}
@@ -690,14 +665,8 @@ describe('metadata player integration', () => {
         fetcher={fetcher}
         apiOrigin=""
         csrfToken="synthetic-csrf"
-        onUnauthenticated={() => {}}
       >
-        <PlayerProvider
-          fetcher={fetcher}
-          apiOrigin=""
-          audioFactory={() => audio}
-          onUnauthenticated={() => {}}
-        >
+        <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
           <PlayerProbe />
         </PlayerProvider>
       </MetadataSyncProvider>,
@@ -743,7 +712,6 @@ it('should read history after capability discovery replaces the metadata scope',
   }
   const fetcher: typeof fetch = async () =>
     Response.json({ schemaVersion: 1, jobs: [], nextCursor: null });
-  const expire = vi.fn();
   const tree = (scope: string) => (
     <MetadataSyncProvider
       scope={scope}
@@ -751,7 +719,6 @@ it('should read history after capability discovery replaces the metadata scope',
       fetcher={fetcher}
       apiOrigin=""
       csrfToken="synthetic-csrf"
-      onUnauthenticated={expire}
     >
       <HistoryProbe />
     </MetadataSyncProvider>

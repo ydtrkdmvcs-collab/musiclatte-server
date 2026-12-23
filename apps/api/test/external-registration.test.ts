@@ -1,8 +1,9 @@
-import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createFakeSubsonic } from '../../../packages/test-support/src/fake-subsonic.js';
 import type { RegistrationFixture } from '../../../packages/test-support/src/subsonic-fixtures.js';
+import { fingerprintOf, observeScan } from '../../../tests/support/external-watch-harness.js';
 import { proof } from '../../../tests/support/subsonic-harness.js';
 import { createTestContext } from '../../../tests/support/session-storage-harness.js';
 import { createExternalWatchRepository } from '../src/storage/external-watch-repository.js';
@@ -68,23 +69,11 @@ async function makeSUT(change: Partial<RegistrationFixture> = {}, count = 2) {
     const key = `user/alice/external-${index}.mp3`;
     const file = join(musicRoot, key);
     writeFileSync(file, `external-${index}`);
-    const stat = lstatSync(file, { bigint: true });
-    repository.observe({
-      libraryId: 'library',
-      relativeFileKey: key,
-      accountDirectory: 'alice',
-      identityKey: 'a'.repeat(64),
-      state: 'settling',
-      fingerprint: {
-        device: stat.dev,
-        inode: stat.ino,
-        size: stat.size,
-        mtimeNs: stat.mtimeNs,
-        ctimeNs: stat.ctimeNs,
-        linkCount: Number(stat.nlink),
-      },
-      nextAttemptAt: now,
-    });
+    observeScan(
+      repository,
+      { libraryId: 'library', accountDirectory: 'alice', identityKey: 'a'.repeat(64) },
+      [{ relativeFileKey: key, fingerprint: fingerprintOf(file) }],
+    );
     const claim = repository.claimObservations({
       workerId: 'admission',
       leaseDurationMs: 100,
@@ -277,23 +266,11 @@ describe('external Gonic registration', () => {
     const file = join(s.musicRoot, key);
     mkdirSync(join(s.musicRoot, 'user', 'bob'), { recursive: true });
     writeFileSync(file, 'external-bob');
-    const stat = lstatSync(file, { bigint: true });
-    s.repository.observe({
-      libraryId: 'library-2',
-      relativeFileKey: key,
-      accountDirectory: 'bob',
-      identityKey: 'b'.repeat(64),
-      state: 'settling',
-      fingerprint: {
-        device: stat.dev,
-        inode: stat.ino,
-        size: stat.size,
-        mtimeNs: stat.mtimeNs,
-        ctimeNs: stat.ctimeNs,
-        linkCount: Number(stat.nlink),
-      },
-      nextAttemptAt: 1_000,
-    });
+    observeScan(
+      s.repository,
+      { libraryId: 'library-2', accountDirectory: 'bob', identityKey: 'b'.repeat(64) },
+      [{ relativeFileKey: key, fingerprint: fingerprintOf(file) }],
+    );
     const claim = s.repository.claimObservations({
       workerId: 'admission-bob',
       leaseDurationMs: 100,

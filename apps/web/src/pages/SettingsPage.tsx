@@ -14,7 +14,6 @@ export function SettingsPage({
   fetcher,
   apiOrigin,
   onRetryCapabilities,
-  onUnauthenticated,
 }: {
   playbackQuality?: { enabled: boolean; preference: PlaybackPreference };
   state: SessionState;
@@ -22,7 +21,6 @@ export function SettingsPage({
   fetcher: typeof fetch;
   apiOrigin: string;
   onRetryCapabilities: () => void;
-  onUnauthenticated: () => void;
 }) {
   const copy = messages[locale];
   const feature = state.capabilities?.features['engine.manage'];
@@ -54,7 +52,6 @@ export function SettingsPage({
             fetcher={fetcher}
             apiOrigin={apiOrigin}
             csrfToken={state.session.csrfToken}
-            onUnauthenticated={onUnauthenticated}
             onRetryCapabilities={onRetryCapabilities}
           />
         )}
@@ -81,7 +78,6 @@ export function SettingsPage({
             metadataCapability={state.capabilities.features['metadata.write']}
             organizationCapability={state.capabilities.features['metadata.organization']}
             onRetryCapabilities={onRetryCapabilities}
-            onUnauthenticated={onUnauthenticated}
           />
         ) : (
           <section className={styles.section}>
@@ -104,7 +100,6 @@ export function SettingsPage({
           csrfToken={state.session.csrfToken}
           unavailable={feature?.availability === 'temporarily_unavailable'}
           onRetryCapabilities={onRetryCapabilities}
-          onUnauthenticated={onUnauthenticated}
         />
       )}
     </div>

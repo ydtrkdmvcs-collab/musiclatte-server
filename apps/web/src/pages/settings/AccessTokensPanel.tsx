@@ -32,7 +32,6 @@ export function AccessTokensPanel({
   unavailable,
   metadataCapability,
   organizationCapability,
-  onUnauthenticated,
   onRetryCapabilities,
 }: {
   locale: Locale;
@@ -42,7 +41,6 @@ export function AccessTokensPanel({
   unavailable: boolean;
   metadataCapability: FeatureCapability | undefined;
   organizationCapability: FeatureCapability | undefined;
-  onUnauthenticated: () => void;
   onRetryCapabilities: () => void;
 }) {
   const client = useMemo(
@@ -75,8 +73,8 @@ export function AccessTokensPanel({
   const rawField = useRef<HTMLTextAreaElement>(null);
   const secretRef = useRef<string | null>(null);
   const receivedAt = useRef(Date.now());
-  const callbacks = useRef({ onUnauthenticated, onRetryCapabilities });
-  callbacks.current = { onUnauthenticated, onRetryCapabilities };
+  const callbacks = useRef({ onRetryCapabilities });
+  callbacks.current = { onRetryCapabilities };
   function hide() {
     secretRef.current = null;
     setSecret(null);
@@ -85,7 +83,6 @@ export function AccessTokensPanel({
   function fail(cause: unknown) {
     const code = errorCode(cause);
     setError(code);
-    if (code === 'unauthenticated') callbacks.current.onUnauthenticated();
     if (code === 'forbidden') callbacks.current.onRetryCapabilities();
   }
   async function refresh(more = false) {

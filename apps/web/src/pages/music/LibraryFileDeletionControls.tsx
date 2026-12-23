@@ -19,7 +19,6 @@ interface Controls {
   scope: string;
   onDismiss(): void;
   onComplete(trackId: string): void;
-  onUnauthenticated(): void;
   onBusyChange(busy: boolean): void;
 }
 function Confirmation({
@@ -27,9 +26,8 @@ function Confirmation({
   locale,
   target,
   onDismiss,
-  onUnauthenticated,
   onConfirm,
-}: Pick<Controls, 'client' | 'locale' | 'onDismiss' | 'onUnauthenticated'> & {
+}: Pick<Controls, 'client' | 'locale' | 'onDismiss'> & {
   target: string;
   onConfirm(trackId: string, revision: string): void;
 }) {
@@ -50,11 +48,10 @@ function Confirmation({
       })
       .catch((reason) => {
         if (controller.signal.aborted) return;
-        if (errorCode(reason) === 'unauthenticated') onUnauthenticated();
-        else setError(errorCode(reason));
+        setError(errorCode(reason));
       });
     return () => controller.abort();
-  }, [client, target, attempt, onUnauthenticated]);
+  }, [client, target, attempt]);
   return (
     <div className={styles.backdrop}>
       <div
@@ -135,7 +132,6 @@ export function LibraryFileDeletionControls({
   scope,
   onDismiss,
   onComplete,
-  onUnauthenticated,
   onBusyChange,
 }: Controls) {
   const copy = messages[locale];
@@ -185,14 +181,11 @@ export function LibraryFileDeletionControls({
       } catch (reason) {
         if (controller.signal.aborted) return;
         const code = errorCode(reason);
-        if (code === 'unauthenticated') onUnauthenticated();
-        else {
-          setError(code);
-          if (code === 'not_found' || code === 'forbidden' || code === 'conflict') {
-            remember(null);
-            setStatus(code === 'conflict' ? 'conflict' : null);
-            if (code === 'conflict') setError(undefined);
-          }
+        setError(code);
+        if (code === 'not_found' || code === 'forbidden' || code === 'conflict') {
+          remember(null);
+          setStatus(code === 'conflict' ? 'conflict' : null);
+          if (code === 'conflict') setError(undefined);
         }
       }
     };
@@ -201,13 +194,13 @@ export function LibraryFileDeletionControls({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [job, client, attempt, csrf, remember, onComplete, onUnauthenticated]);
+  }, [job, client, attempt, csrf, remember, onComplete]);
   return (
     <>
       {target && !job && (
         <Confirmation
           key={target}
-          {...{ client, locale, target, onDismiss, onUnauthenticated }}
+          {...{ client, locale, target, onDismiss }}
           onConfirm={(trackId, revision) => {
             remember({ trackId, revision });
             setError(undefined);

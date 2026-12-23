@@ -1,8 +1,6 @@
 import { lstatSync } from 'node:fs';
-import {
-  createExternalWatchRepository,
-  type ExternalFileFingerprint,
-} from '../storage/external-watch-repository.js';
+import { createExternalWatchRepository } from '../storage/external-watch-repository.js';
+import { externalFileFingerprint, sameExternalFile } from './external-file-fingerprint.js';
 import { resolveFileKey } from './file-keys.js';
 import {
   createRegistrationCycle,
@@ -10,20 +8,6 @@ import {
   type RegistrationCycleOptions,
   type RegistrationWorkSource,
 } from './registration-cycle.js';
-
-function fingerprint(path: string): ExternalFileFingerprint {
-  const stat = lstatSync(path, { bigint: true });
-  if (!stat.isFile() || stat.isSymbolicLink())
-    throw new RegistrationFailure('registration_conflict');
-  return {
-    device: stat.dev.toString(),
-    inode: stat.ino.toString(),
-    size: stat.size.toString(),
-    mtimeNs: stat.mtimeNs.toString(),
-    ctimeNs: stat.ctimeNs.toString(),
-    linkCount: Number(stat.nlink),
-  };
-}
 
 export interface ExternalRegistrationOptions extends RegistrationCycleOptions {
   musicRoot: string;
@@ -62,7 +46,11 @@ export function createExternalRegistrationService(options: ExternalRegistrationO
         owned();
         try {
           const path = resolveFileKey(options.musicRoot, observation.relativeFileKey);
-          if (JSON.stringify(fingerprint(path)) !== JSON.stringify(observation.fingerprint))
+          const stat = lstatSync(path, { bigint: true });
+          if (
+            !stat.isFile() ||
+            !sameExternalFile(externalFileFingerprint(stat), observation.fingerprint)
+          )
             throw new Error();
         } catch {
           throw new RegistrationFailure('registration_conflict');

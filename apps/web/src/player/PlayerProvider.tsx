@@ -40,11 +40,10 @@ import {
   type PlayerAction,
   type PlayerState,
 } from './state';
-import { fetchRandomSongs, RandomSongsError } from './random';
+import { fetchRandomSongs } from './random';
 import type { SongActivation } from '../music/activation';
 import { createMusicClient } from '../music/client';
 import { useMetadataSync } from '../metadata/MetadataSyncProvider';
-import { ApiError } from '../auth/client';
 
 export interface PlayerAudio extends EventTarget {
   src: string;
@@ -88,7 +87,6 @@ export function PlayerProvider({
   fetcher,
   apiOrigin,
   audioFactory = () => new Audio(),
-  onUnauthenticated,
   listening,
   quality,
 }: {
@@ -98,7 +96,6 @@ export function PlayerProvider({
   fetcher: typeof fetch;
   apiOrigin: string;
   audioFactory?: () => PlayerAudio;
-  onUnauthenticated: () => void;
 }) {
   const [audio] = useState(audioFactory);
   const [qualityState, setQualityState] = useState(initialQualityState);
@@ -149,7 +146,6 @@ export function PlayerProvider({
       fetcher,
       apiOrigin,
       csrfToken: listening.csrfToken,
-      onUnauthenticated,
       onChange: setListeningState,
       onRecorded: () => window.dispatchEvent(new Event('musiclatte:listening-recorded')),
     });
@@ -159,15 +155,7 @@ export function PlayerProvider({
       if (sender.current === owned) sender.current = null;
       tracker.clear();
     };
-  }, [
-    listening?.enabled,
-    listening?.scope,
-    listening?.csrfToken,
-    fetcher,
-    apiOrigin,
-    onUnauthenticated,
-    tracker,
-  ]);
+  }, [listening?.enabled, listening?.scope, listening?.csrfToken, fetcher, apiOrigin, tracker]);
   const [state, setState] = useState(initialPlayerState);
   const stateRef = useRef(state);
   const playGeneration = useRef(0);
@@ -200,20 +188,14 @@ export function PlayerProvider({
         try {
           const song = await musicClient.song(id, controller.signal);
           if (!controller.signal.aborted) commit({ type: 'refreshMetadata', songs: [song] });
-        } catch (error) {
-          if (
-            !controller.signal.aborted &&
-            error instanceof ApiError &&
-            error.code === 'unauthenticated'
-          )
-            onUnauthenticated();
+        } catch {
           // A missing/conflicting song never replaces the active queue occurrence.
         }
       }
     };
     void Promise.all(Array.from({ length: Math.min(4, ids.length) }, refresh));
     return () => controller.abort();
-  }, [refreshKey, musicClient, commit, onUnauthenticated, metadata.client]);
+  }, [refreshKey, musicClient, commit, metadata.client]);
 
   const loadSource = useCallback(
     (
@@ -314,12 +296,8 @@ export function PlayerProvider({
           recovery.current = null;
           loadSource(song, plan, position, newInstance, action);
         })
-        .catch((error) => {
+        .catch(() => {
           if (controller.signal.aborted || generation !== requestGeneration.current) return;
-          if (error instanceof ApiError && error.code === 'unauthenticated') {
-            onUnauthenticated();
-            return;
-          }
           setQualityState((p) => ({
             ...p,
             resolving: false,
@@ -328,7 +306,7 @@ export function PlayerProvider({
           }));
         });
     },
-    [apiOrigin, fetcher, loadSource, onUnauthenticated],
+    [apiOrigin, fetcher, loadSource],
   );
 
   const startQueue = useCallback(
@@ -487,13 +465,9 @@ export function PlayerProvider({
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof RandomSongsError && error.code === 'unauthenticated') {
-        onUnauthenticated();
-        return;
-      }
       commit({ type: 'random', status: 'error' });
     }
-  }, [apiOrigin, commit, fetcher, onUnauthenticated, startQueue]);
+  }, [apiOrigin, commit, fetcher, startQueue]);
 
   useEffect(() => {
     const events: [string, EventListener][] = [
@@ -576,14 +550,8 @@ export function PlayerProvider({
                     canRetryOriginal: true,
                   }));
               })
-              .catch((error) => {
-                if (
-                  !controller.signal.aborted &&
-                  generation === playGeneration.current &&
-                  error instanceof ApiError &&
-                  error.code === 'unauthenticated'
-                )
-                  onUnauthenticated();
+              .catch(() => {
+                // The stream error above already offers a retry; an expired session ends itself.
               });
           }
           if (activeSource.current.plan?.effectiveQuality === 'economy')
@@ -611,17 +579,7 @@ export function PlayerProvider({
       for (const [type, listener] of events) audio.removeEventListener(type, listener);
       for (const [type, listener] of trackedEvents) audio.removeEventListener(type, listener);
     };
-  }, [
-    audio,
-    commit,
-    move,
-    observeListening,
-    logicalTime,
-    logicalDuration,
-    fetcher,
-    apiOrigin,
-    onUnauthenticated,
-  ]);
+  }, [audio, commit, move, observeListening, logicalTime, logicalDuration, fetcher, apiOrigin]);
 
   useEffect(
     () => () => {

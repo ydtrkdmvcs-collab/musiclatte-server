@@ -60,19 +60,13 @@ it('should show the mix editor and save without playing', async () => {
     return Response.json({ schemaVersion: 1, mixes: [], nextCursor: null });
   };
   render(
-    <PlayerProvider
-      fetcher={fetcher}
-      apiOrigin=""
-      audioFactory={() => audio}
-      onUnauthenticated={() => {}}
-    >
+    <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
       <Page
         base="/"
         locale="en"
         fetcher={fetcher}
         apiOrigin=""
         csrfToken="fixture"
-        onUnauthenticated={() => {}}
         canStream
         sections={sections}
       />
@@ -104,7 +98,7 @@ it('should expose mix navigation and a clear action hierarchy', async () => {
     return Response.json({ schemaVersion: 1, mix: savedMix });
   };
   render(
-    <PlayerProvider fetcher={fetcher} apiOrigin="" onUnauthenticated={() => {}}>
+    <PlayerProvider fetcher={fetcher} apiOrigin="">
       <Page
         id={savedMix.id}
         base="/"
@@ -112,7 +106,6 @@ it('should expose mix navigation and a clear action hierarchy', async () => {
         fetcher={fetcher}
         apiOrigin=""
         csrfToken="fixture"
-        onUnauthenticated={() => {}}
         canStream
         sections={sections}
       />
@@ -167,12 +160,7 @@ it('should preserve active media and start an initially empty appended queue exp
     );
   }
   render(
-    <PlayerProvider
-      fetcher={fetch}
-      apiOrigin=""
-      audioFactory={() => audio}
-      onUnauthenticated={() => {}}
-    >
+    <PlayerProvider fetcher={fetch} apiOrigin="" audioFactory={() => audio}>
       <Probe />
     </PlayerProvider>,
   );

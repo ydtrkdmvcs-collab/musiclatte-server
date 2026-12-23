@@ -1,32 +1,35 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   engineActionSchema,
   engineEmptySchema,
   engineStatusSchema,
   type EngineActionRequest,
 } from '@musiclatte/contracts';
-import { cookieMutation } from '../auth/csrf.js';
-import { requiredCredentials } from '../auth/guards.js';
+import { verifyAgain, withSession, type VerifiedSession } from '../auth/authenticated-request.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import { createEngineService } from '../engine/engine-service.js';
 
 export function registerEngineRoutes(app: FastifyInstance, service: SessionService) {
   const engine = createEngineService(service);
-  const boundary = async (request: FastifyRequest, mutation: boolean) => {
-    const auth = requiredCredentials(request, service);
-    if (mutation) {
-      if (auth.scheme !== 'cookie') throw new ApiError(403, 'forbidden');
-      cookieMutation(request, service, auth.token);
-    }
-    if (
-      request.validationError ||
-      request.url.includes('?') ||
-      (!mutation && request.body !== undefined)
-    )
-      throw new ApiError(400, 'invalid_request');
+  const boundary = <T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    write: boolean,
+    work: (verified: VerifiedSession) => T,
+  ) => {
+    const validate = () => {
+      if (
+        request.validationError ||
+        request.url.includes('?') ||
+        (!write && request.body !== undefined)
+      )
+        throw new ApiError(400, 'invalid_request');
+    };
+    const rules = { write, cookieOnly: write, validate };
     // Re-read the role after the first network boundary; no await follows final admission.
-    await service.verify(auth.token, auth.scheme);
-    return service.verify(auth.token, auth.scheme);
+    return withSession(service, request, reply, rules, async (verified, signal) =>
+      work(await verifyAgain(service, verified, signal)),
+    );
   };
   app.get(
     '/api/v1/engine',
@@ -34,7 +37,7 @@ export function registerEngineRoutes(app: FastifyInstance, service: SessionServi
       attachValidation: true,
       schema: { querystring: engineEmptySchema, response: { 200: engineStatusSchema } },
     },
-    async (request) => engine.get(await boundary(request, false)),
+    (request, reply) => boundary(request, reply, false, (verified) => engine.get(verified)),
   );
   app.post<{ Body: EngineActionRequest }>(
     '/api/v1/engine',
@@ -47,6 +50,12 @@ export function registerEngineRoutes(app: FastifyInstance, service: SessionServi
       },
     },
     async (request, reply) =>
-      reply.code(202).send(engine.request(await boundary(request, true), request.body)),
+      reply
+        .code(202)
+        .send(
+          await boundary(request, reply, true, (verified) =>
+            engine.request(verified, request.body),
+          ),
+        ),
   );
 }

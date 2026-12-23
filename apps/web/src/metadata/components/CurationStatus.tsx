@@ -108,18 +108,10 @@ export function CurationInspector({ trackId }: { trackId: string }) {
         if (controller.signal.aborted) return;
         const code = errorCode(cause);
         setError(code);
-        if (code === 'unauthenticated') ui.onUnauthenticated();
       },
     );
     return () => controller.abort();
-  }, [
-    sync.curationClient,
-    sync.state.version,
-    trackId,
-    attempt,
-    ui.canCuration,
-    ui.onUnauthenticated,
-  ]);
+  }, [sync.curationClient, sync.state.version, trackId, attempt, ui.canCuration]);
   if (!ui.canCuration) return null;
   return detail ? (
     <CurationStatus track={detail.track} detail={detail} locale={ui.locale} />

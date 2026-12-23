@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createImportClient } from '../../web/src/imports/client.js';
+import { importLifecycle } from '../../../tests/support/import-lifecycle.js';
 import { createWorkerLedger } from '../src/imports/worker-state.js';
 import {
   browserHeaders,
@@ -311,18 +312,8 @@ describe('imports API', () => {
     const response = await c.create(1, { urls: [...urls, 'https://youtu.be/12345678901'] });
     expect(response.statusCode).toBe(202);
     const job = response.json().job;
-    const claim = () =>
-      c.storage.imports.claimNext({
-        workerId: 'worker',
-        leaseDurationMs: 1000,
-        engineVersion: 'fixture-engine',
-      })!;
-    for (let i = 0; i < 2; i++)
-      c.storage.imports.failItem({
-        itemId: claim().id,
-        workerId: 'worker',
-        failureCode: 'download_failed',
-      });
+    const worker = importLifecycle(c.storage.db, c.storage.clock);
+    for (let i = 0; i < 2; i++) worker.fail('download_failed');
     const retry = () =>
       c.app.inject({
         method: 'POST',
@@ -482,37 +473,18 @@ describe('imports API', () => {
     expect((await retry(job.id, job.items[0].id)).statusCode).toBe(422);
     const duplicate = (await c.create(2)).json().job;
     expect((await retry(duplicate.id, duplicate.items[0].id)).statusCode).toBe(422);
-    const item = c.storage.imports.claimNext({
-      workerId: 'worker',
-      leaseDurationMs: 1000,
-      engineVersion: 'fixture-engine',
-    })!;
-    c.storage.imports.advanceItem({
-      itemId: item.id,
-      workerId: 'worker',
-      stage: 'downloading',
-      observed: { title: 'Synthetic title', channel: 'Synthetic channel', channelId: 'channel' },
-    });
-    c.storage.imports.advanceItem({ itemId: item.id, workerId: 'worker', stage: 'postprocessing' });
-    c.storage.imports.advanceItem({ itemId: item.id, workerId: 'worker', stage: 'publishing' });
     c.storage.mediaLinks.create({
       id: 'media',
       libraryId: 'music',
       relativeFileKey: 'private/synthetic.mp3',
       gonicSongId: 'song',
     });
-    c.storage.imports.recordPublished({
-      itemId: item.id,
-      workerId: 'worker',
-      eventId: 'event',
-      mediaLinkId: 'media',
-    });
+    const worker = importLifecycle(c.storage.db, c.storage.clock);
+    const item = worker.claim();
+    worker.startPublishing(item.id, 'private/synthetic.mp3');
+    worker.ledger.complete(item.id, false);
     expect((await retry(job.id, job.items[0].id)).statusCode).toBe(422);
-    c.storage.imports.finishRegistration({
-      itemId: item.id,
-      workerId: 'worker',
-      mediaLinkId: 'media',
-    });
+    worker.register(item.id, 'song');
     expect((await retry(job.id, job.items[0].id)).statusCode).toBe(422);
     const readyDuplicate = await c.create(3);
     expect(readyDuplicate.json().job.items[0]).toMatchObject({
@@ -632,11 +604,8 @@ describe('imports API', () => {
   it('should keep a claimed item running until worker acknowledgement and redact unknown failure text', async () => {
     const c = await makeSUT();
     const first = await c.create();
-    const item = c.storage.imports.claimNext({
-      workerId: 'worker',
-      leaseDurationMs: 1000,
-      engineVersion: 'fixture-engine',
-    })!;
+    const worker = importLifecycle(c.storage.db, c.storage.clock);
+    const item = worker.claim();
     const cancelled = await c.app.inject({
       method: 'DELETE',
       url: `/api/v1/imports/${first.json().job.id}`,
@@ -644,11 +613,7 @@ describe('imports API', () => {
     });
     expect(cancelled.statusCode).toBe(200);
     expect(cancelled.json().job).toMatchObject({ status: 'running', cancelRequestedAt: 1000 });
-    c.storage.imports.failItem({
-      itemId: item.id,
-      workerId: 'worker',
-      failureCode: '/private/synthetic-stderr-credential',
-    });
+    worker.ledger.finish(item.id, false, '/private/synthetic-stderr-credential');
     const detail = await c.app.inject({
       url: `/api/v1/imports/${first.json().job.id}`,
       headers: c.headers,

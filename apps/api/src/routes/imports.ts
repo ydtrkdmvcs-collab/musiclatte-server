@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   importRequestSchemas as schemas,
   importResponseSchemas as responses,
@@ -6,8 +6,7 @@ import {
   type ImportRetryRequest,
   type ImportListQuery,
 } from '@musiclatte/contracts';
-import { cookieMutation } from '../auth/csrf.js';
-import { requiredCredentials } from '../auth/guards.js';
+import { verifyAgain, withSession, type VerifiedSession } from '../auth/authenticated-request.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import { createImportService } from '../imports/import-service.js';
 
@@ -24,27 +23,27 @@ export function registerImportRoutes(app: FastifyInstance, service: SessionServi
 }
 function registerRoutes(app: FastifyInstance, service: SessionService) {
   const imports = createImportService(service);
-  async function boundary<T>(
+  function boundary<T>(
     request: FastifyRequest,
-    mutation: boolean,
-    work: (verified: Awaited<ReturnType<SessionService['verify']>>) => T,
+    reply: FastifyReply,
+    write: boolean,
+    work: (verified: VerifiedSession) => T,
   ): Promise<T> {
-    const auth = requiredCredentials(request, service);
-    if (mutation) {
-      if (auth.scheme !== 'cookie') throw new ApiError(403, 'forbidden');
-      cookieMutation(request, service, auth.token);
-    }
-    if (
-      request.validationError ||
-      (request.method === 'DELETE' && request.body !== undefined) ||
-      (request.url.split('?')[0] !== '/api/v1/imports' && request.url.includes('?')) ||
-      (request.method === 'POST' && request.url.includes('?'))
-    )
-      throw new ApiError(400, 'invalid_request');
-    const verified = await service.verify(auth.token, auth.scheme);
-    const result = work(verified);
-    await service.verify(auth.token, auth.scheme);
-    return result;
+    const validate = () => {
+      if (
+        request.validationError ||
+        (request.method === 'DELETE' && request.body !== undefined) ||
+        (request.url.split('?')[0] !== '/api/v1/imports' && request.url.includes('?')) ||
+        (request.method === 'POST' && request.url.includes('?'))
+      )
+        throw new ApiError(400, 'invalid_request');
+    };
+    const rules = { write, cookieOnly: write, validate };
+    return withSession(service, request, reply, rules, async (verified, signal) => {
+      const result = work(verified);
+      await verifyAgain(service, verified, signal);
+      return result;
+    });
   }
   app.get<{ Querystring: ImportListQuery }>(
     '/api/v1/imports',
@@ -52,7 +51,7 @@ function registerRoutes(app: FastifyInstance, service: SessionService) {
       attachValidation: true,
       schema: { querystring: schemas.list, response: { 200: responses.list } },
     },
-    (request) => boundary(request, false, (v) => imports.list(v, request.query)),
+    (request, reply) => boundary(request, reply, false, (v) => imports.list(v, request.query)),
   );
   app.get<{ Params: { id: string } }>(
     '/api/v1/imports/:id',
@@ -64,7 +63,8 @@ function registerRoutes(app: FastifyInstance, service: SessionService) {
         response: { 200: responses.detail },
       },
     },
-    (request) => boundary(request, false, (v) => imports.detail(v, request.params.id)),
+    (request, reply) =>
+      boundary(request, reply, false, (v) => imports.detail(v, request.params.id)),
   );
   app.post<{ Body: ImportCreateRequest }>(
     '/api/v1/imports',
@@ -77,7 +77,9 @@ function registerRoutes(app: FastifyInstance, service: SessionService) {
       },
     },
     async (request, reply) =>
-      reply.code(202).send(await boundary(request, true, (v) => imports.create(v, request.body))),
+      reply
+        .code(202)
+        .send(await boundary(request, reply, true, (v) => imports.create(v, request.body))),
   );
   app.post<{ Params: { id: string }; Body: ImportRetryRequest }>(
     '/api/v1/imports/:id/retries',
@@ -94,7 +96,9 @@ function registerRoutes(app: FastifyInstance, service: SessionService) {
       reply
         .code(202)
         .send(
-          await boundary(request, true, (v) => imports.retry(v, request.params.id, request.body)),
+          await boundary(request, reply, true, (v) =>
+            imports.retry(v, request.params.id, request.body),
+          ),
         ),
   );
   app.delete<{ Params: { id: string } }>(
@@ -107,6 +111,6 @@ function registerRoutes(app: FastifyInstance, service: SessionService) {
         response: { 200: responses.detail },
       },
     },
-    (request) => boundary(request, true, (v) => imports.cancel(v, request.params.id)),
+    (request, reply) => boundary(request, reply, true, (v) => imports.cancel(v, request.params.id)),
   );
 }

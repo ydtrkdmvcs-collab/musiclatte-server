@@ -1,10 +1,5 @@
-import {
-  apiErrorCodes,
-  decodeMixInput,
-  type SavedMix,
-  type MusicEntry,
-} from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { decodeMixInput, type SavedMix, type MusicEntry } from '@musiclatte/contracts';
+import { ApiError, requestJson, type ApiRequest } from '../api/request';
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new ApiError('internal_error');
@@ -39,38 +34,22 @@ function mix(value: unknown): SavedMix {
   };
 }
 export function createMixClient(fetcher: typeof fetch, apiOrigin: string, csrfToken: string) {
-  async function request(path: string, signal: AbortSignal, method = 'GET', body?: object) {
-    let response;
-    try {
-      response = await fetcher(`${apiOrigin}/api/v1${path}`, {
-        method,
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        headers: {
-          Accept: 'application/json',
-          ...(body
-            ? {
-                'Content-Type': 'application/json',
-                'X-Musiclatte-Client': 'web',
-                'X-CSRF-Token': csrfToken,
-              }
-            : {}),
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-    } catch {
-      throw new ApiError('upstream_unavailable');
-    }
-    const value = record(await response.json());
-    if (!response.ok) {
-      const code = record(value.error).code;
-      throw new ApiError(apiErrorCodes.find((item) => item === code) ?? 'upstream_unavailable');
-    }
-    if (value.schemaVersion !== 1) throw new ApiError('internal_error');
-    return value;
-  }
+  const request = (
+    path: string,
+    signal: AbortSignal,
+    method?: NonNullable<ApiRequest['method']>,
+    body?: object,
+  ) =>
+    requestJson(
+      fetcher,
+      `${apiOrigin}/api/v1${path}`,
+      (answer) => {
+        const value = record(answer);
+        if (value.schemaVersion !== 1) throw new ApiError('internal_error');
+        return value;
+      },
+      { signal, method, body, csrfToken: method && csrfToken },
+    );
   const path = (id: string) => `/mixes/${encodeURIComponent(id)}`;
   return {
     async list(signal: AbortSignal, cursor?: string) {

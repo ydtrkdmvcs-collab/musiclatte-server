@@ -1,8 +1,6 @@
 import {
-  apiErrorCodes,
   isLibraryFileDeletion,
   type LibraryFileDeletion,
-  type ApiErrorCode,
   type MusicAlbum,
   type MusicArtist,
   type MusicDirectory,
@@ -11,7 +9,8 @@ import {
   type MusicIndexes,
   type MusicSearchResult,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson } from '../api/request';
+import { hasOnlyEntryFields, isMusicEntry } from './entry';
 import { pageOffset, type MusicRoute } from './queries';
 export type LibraryData =
   | { kind: 'folders'; folders: MusicFolder[] }
@@ -29,20 +28,6 @@ function strings(value: Record<string, unknown>, keys: string[]) {
 function list<T>(value: unknown, check: (item: unknown) => item is T): value is T[] {
   return Array.isArray(value) && value.every(check);
 }
-function entry(value: unknown): value is MusicEntry {
-  return (
-    record(value) &&
-    strings(value, ['id', 'title']) &&
-    typeof value.isDir === 'boolean' &&
-    ['artist', 'artistId', 'album', 'albumId', 'parent', 'coverArt'].every(
-      (key) => value[key] === undefined || typeof value[key] === 'string',
-    ) &&
-    (value.duration === undefined ||
-      (typeof value.duration === 'number' &&
-        Number.isFinite(value.duration) &&
-        value.duration >= 0))
-  );
-}
 function folder(value: unknown): value is MusicFolder {
   return record(value) && strings(value, ['id', 'name']);
 }
@@ -50,7 +35,7 @@ function album(value: unknown): value is MusicAlbum {
   return (
     folder(value) &&
     record(value) &&
-    list(value.song, entry) &&
+    list(value.song, isMusicEntry) &&
     ['artist', 'artistId'].every(
       (key) => value[key] === undefined || typeof value[key] === 'string',
     )
@@ -85,7 +70,7 @@ function decode(value: unknown, kind: MusicRoute['kind']): LibraryData {
       kind === 'folder' &&
       folder(value.directory) &&
       record(value.directory) &&
-      list(value.directory.child, entry) &&
+      list(value.directory.child, isMusicEntry) &&
       (value.directory.parent === undefined || typeof value.directory.parent === 'string')
     )
       return {
@@ -103,7 +88,7 @@ function decode(value: unknown, kind: MusicRoute['kind']): LibraryData {
     if (
       kind === 'search' &&
       record(result) &&
-      list(result.song, entry) &&
+      list(result.song, isMusicEntry) &&
       list(result.artist, artist) &&
       list(result.album, album)
     )
@@ -123,61 +108,11 @@ export function createMusicClient({
   fetcher = fetch,
   apiOrigin = '',
 }: { fetcher?: typeof fetch; apiOrigin?: string } = {}) {
-  async function requestJson(
-    path: string,
-    signal: AbortSignal,
-    confirmation?: { revision: string; csrf: string },
-  ): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await fetcher(`${apiOrigin}/api/v1/${path}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          Accept: 'application/json',
-          ...(confirmation
-            ? {
-                'Content-Type': 'application/json',
-                'X-Musiclatte-Client': 'web',
-                'X-CSRF-Token': confirmation.csrf,
-              }
-            : {}),
-        },
-        ...(confirmation
-          ? { method: 'POST', body: JSON.stringify({ revision: confirmation.revision }) }
-          : {}),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      });
-    } catch {
-      throw new ApiError('upstream_unavailable');
-    }
-    if (!response.ok) {
-      let code: ApiErrorCode =
-        response.status === 401
-          ? 'unauthenticated'
-          : response.status === 403
-            ? 'forbidden'
-            : response.status === 404
-              ? 'not_found'
-              : 'upstream_unavailable';
-      try {
-        const value = await response.json();
-        if (apiErrorCodes.includes(value?.error?.code)) code = value.error.code;
-      } catch {
-        /* Raw upstream responses never become UI copy. */
-      }
-      throw new ApiError(code);
-    }
-    try {
-      return await response.json();
-    } catch {
-      throw new ApiError('internal_error');
-    }
-  }
+  const get = (path: string, signal: AbortSignal): Promise<unknown> =>
+    requestJson(fetcher, `${apiOrigin}/api/v1/${path}`, (value) => value, { signal });
   return {
     async deletionPreview(id: string, signal: AbortSignal) {
-      const v = await requestJson(`tracks/${encodeURIComponent(id)}/deletion-preview`, signal);
+      const v = await get(`tracks/${encodeURIComponent(id)}/deletion-preview`, signal);
       if (
         !record(v) ||
         v.schemaVersion !== 1 ||
@@ -192,56 +127,31 @@ export function createMusicClient({
       return { title: v.title, filename: v.filename, revision: v.revision };
     },
     async deleteFile(id: string, revision: string, csrf: string, signal: AbortSignal) {
-      return deletion(
-        await requestJson(`tracks/${encodeURIComponent(id)}/file-deletion`, signal, {
-          revision,
-          csrf,
-        }),
+      return requestJson(
+        fetcher,
+        `${apiOrigin}/api/v1/tracks/${encodeURIComponent(id)}/file-deletion`,
+        deletion,
+        { method: 'POST', body: { revision }, csrfToken: csrf, signal },
       );
     },
     async deletionStatus(id: string, signal: AbortSignal) {
-      const job = deletion(await requestJson(`file-deletions/${encodeURIComponent(id)}`, signal));
+      const job = deletion(await get(`file-deletions/${encodeURIComponent(id)}`, signal));
       if (job.id !== id) throw new ApiError('internal_error');
       return job;
     },
     async song(id: string, signal: AbortSignal): Promise<MusicEntry> {
-      const value = await requestJson(`music/songs/${encodeURIComponent(id)}`, signal);
+      const value = await get(`music/songs/${encodeURIComponent(id)}`, signal);
       if (
         !record(value) ||
         Object.keys(value).sort().join(',') !== 'schemaVersion,song' ||
         value.schemaVersion !== 1 ||
-        !entry(value.song) ||
+        !isMusicEntry(value.song) ||
         value.song.id !== id ||
-        value.song.isDir
+        value.song.isDir ||
+        !hasOnlyEntryFields(value.song)
       )
         throw new ApiError('internal_error');
-      const song = value.song;
-      const strings = [
-        'id',
-        'title',
-        'parent',
-        'albumId',
-        'artistId',
-        'coverArt',
-        'album',
-        'artist',
-        'genre',
-        'contentType',
-        'suffix',
-        'starred',
-      ];
-      const numbers = ['duration', 'bitRate', 'size', 'track', 'year'];
-      const raw = song as unknown as Record<string, unknown>;
-      if (
-        Object.keys(raw).some((key) => ![...strings, ...numbers, 'isDir'].includes(key)) ||
-        strings.some((key) => raw[key] !== undefined && typeof raw[key] !== 'string') ||
-        numbers.some(
-          (key) =>
-            raw[key] !== undefined && (typeof raw[key] !== 'number' || !Number.isFinite(raw[key])),
-        )
-      )
-        throw new ApiError('internal_error');
-      return song;
+      return value.song;
     },
     async read(route: MusicRoute, signal: AbortSignal): Promise<LibraryData> {
       const params = new URLSearchParams();
@@ -261,7 +171,7 @@ export function createMusicClient({
       } else
         path = `${{ folder: 'folders', artist: 'artists', album: 'albums' }[route.kind]}/${encodeURIComponent(route.id!)}`;
       return decode(
-        await requestJson(`music/${path}${params.size ? `?${params}` : ''}`, signal),
+        await get(`music/${path}${params.size ? `?${params}` : ''}`, signal),
         route.kind,
       );
     },

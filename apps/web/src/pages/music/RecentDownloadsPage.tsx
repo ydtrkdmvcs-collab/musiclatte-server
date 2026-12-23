@@ -36,7 +36,6 @@ export function RecentDownloadsPage({
   locale,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   canStream,
   canWritePlaylists,
   csrfToken,
@@ -48,7 +47,6 @@ export function RecentDownloadsPage({
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
   canStream: boolean;
   canWritePlaylists: boolean;
   csrfToken: string;
@@ -154,8 +152,7 @@ export function RecentDownloadsPage({
     } catch (failure) {
       if (!live.current || controller.signal.aborted) return;
       const code = errorCode(failure);
-      if (code === 'unauthenticated') onUnauthenticated();
-      else setError(code);
+      setError(code);
     } finally {
       if (active.current === controller) {
         active.current = undefined;
@@ -188,9 +185,8 @@ export function RecentDownloadsPage({
         const page = await client.list(controller.signal, { ...range.current, limit: '1' });
         if (!controller.signal.aborted && live.current && page.items[0])
           setHasNew(page.items[0].eventId !== dataRef.current?.items[0]?.eventId);
-      } catch (failure) {
-        if (!controller.signal.aborted && live.current && errorCode(failure) === 'unauthenticated')
-          onUnauthenticated();
+      } catch {
+        // The next check tries again.
       } finally {
         if (probe.current === controller) probe.current = undefined;
       }
@@ -207,7 +203,7 @@ export function RecentDownloadsPage({
       window.removeEventListener('focus', check);
       if (scope.current) selection.dispatch({ type: 'leave', key: scope.current });
     };
-  }, [client, selection.dispatch, onUnauthenticated, metadata.client]);
+  }, [client, selection.dispatch, metadata.client]);
   useEffect(() => {
     if (!unavailable && !dataRef.current) void requestRef.current('initial');
   }, [unavailable]);
@@ -254,7 +250,6 @@ export function RecentDownloadsPage({
         apiOrigin={apiOrigin}
         csrfToken={csrfToken}
         canWrite={canWritePlaylists && !unavailable}
-        onUnauthenticated={onUnauthenticated}
       />
     ) : undefined;
   return (

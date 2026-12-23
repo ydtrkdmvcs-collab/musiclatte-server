@@ -3,7 +3,6 @@ import type {
   OrganizationStatusResponse,
   OrganizationStatusTarget,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
 
 export type OrganizationStateView =
   | { phase: 'loading' }
@@ -24,7 +23,6 @@ const chunkSize = 100;
 /** One provider-scoped registrar owns batching, cache retention, and late-response fencing. */
 export function createOrganizationStateStore({
   load,
-  onUnauthenticated,
   now = Date.now,
   staleMs = 30_000,
   retainMs = 60_000,
@@ -34,7 +32,6 @@ export function createOrganizationStateStore({
     targets: Extract<OrganizationStatusTarget, { kind: 'track' }>[],
     signal: AbortSignal,
   ): Promise<OrganizationStatusResponse>;
-  onUnauthenticated(): void;
   now?: () => number;
   staleMs?: number;
   retainMs?: number;
@@ -109,8 +106,7 @@ export function createOrganizationStateStore({
     }, delay);
   }
 
-  function fail(trackIds: readonly string[], error: unknown) {
-    if (error instanceof ApiError && error.code === 'unauthenticated') onUnauthenticated();
+  function fail(trackIds: readonly string[]) {
     for (const trackId of trackIds) {
       const current = entries.get(trackId);
       if (!current || current.subscribers === 0) continue;
@@ -149,7 +145,7 @@ export function createOrganizationStateStore({
       prune();
     } catch (error) {
       if (disposed || controller.signal.aborted || requestGeneration !== generation) return;
-      fail(trackIds, error);
+      fail(trackIds);
     } finally {
       active.delete(controller);
     }

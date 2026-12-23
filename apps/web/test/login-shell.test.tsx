@@ -363,6 +363,20 @@ describe('login shell', () => {
     expect(safeReturnPath('/latte/settings', '/latte/')).toBe('/latte/settings');
     expect(safeReturnPath('/settings', '/latte/')).toBe('/latte/music');
   });
+  /** An expired session returns to the listening or mix page it interrupted. */
+  it.each([
+    'music/history',
+    'music/top',
+    'music/mixes',
+    'music/mixes/3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+  ])('should restore %s after authentication', async (page) => {
+    const { safeReturnPath } = await moduleAt('auth/guards.ts');
+    for (const base of ['/', '/latte/']) {
+      expect(safeReturnPath(`${base}${page}`, base)).toBe(`${base}${page}`);
+      expect(safeReturnPath(`${base}${page}?returnTo=//evil.test`, base)).toBe(`${base}music`);
+    }
+    expect(safeReturnPath(`/${page}/../../api`, '/')).toBe('/music');
+  });
   /** Private extension outages preserve the authenticated account and standard profile. */
   it('should retain session when capabilities are unavailable and hide unimplemented entries', async () => {
     localStorage.setItem('musiclatte.locale', 'en');

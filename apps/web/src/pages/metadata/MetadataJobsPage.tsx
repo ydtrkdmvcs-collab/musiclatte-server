@@ -3,7 +3,6 @@ import type { MetadataJob } from '@musiclatte/contracts';
 import { Action } from '../../design/components/Action';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { messages } from '../../i18n';
-import { ApiError } from '../../auth/client';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
 import { useMetadataUI } from '../../metadata/MetadataUIProvider';
 import styles from './MetadataJobs.module.css';
@@ -41,8 +40,7 @@ export function MetadataJobsPage() {
       }
     } catch (reason) {
       if (controller.signal.aborted) return;
-      if (reason instanceof ApiError && reason.code === 'unauthenticated') ui.onUnauthenticated();
-      else setError(true);
+      setError(true);
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }

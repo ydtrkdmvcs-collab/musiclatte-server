@@ -7,6 +7,7 @@ import {
 } from '@musiclatte/contracts';
 import type { ManagementDatabase } from '../storage/database.js';
 import { createListeningRepository } from '../storage/listening-repository.js';
+import { createMediaLinkChanges } from '../storage/media-link-repository.js';
 import { createMediaPublicationLedger } from './media-fence.js';
 
 interface DeletionJob {
@@ -37,6 +38,7 @@ export function createLibraryFileDeletions(options: {
   const db = options.database.connection;
   const ledger = createMediaPublicationLedger(options.database, options.clock);
   const listening = createListeningRepository(options);
+  const links = createMediaLinkChanges(db);
   function binding(job: DeletionJob) {
     const row = db
       .prepare(
@@ -80,20 +82,23 @@ export function createLibraryFileDeletions(options: {
         db.prepare('DELETE FROM external_file_observations WHERE media_link_id=?').run(link);
         db.prepare('DELETE FROM download_events WHERE media_link_id=?').run(link);
         db.prepare('DELETE FROM organization_source_locations WHERE media_link_id=?').run(link);
-        db.prepare(
-          "UPDATE media_links SET relative_file_key=?,gonic_song_id=NULL,availability='unavailable',revision=revision+1,validated_at=? WHERE id=? AND library_id=? AND relative_file_key=? AND gonic_song_id=?",
-        ).run(
-          '.musiclatte-retired/' + job.id,
-          options.clock(),
-          link,
-          job.library_id,
-          job.file_key,
-          job.track_id,
-        );
+        links.retire({
+          id: link,
+          retiredKey: '.musiclatte-retired/' + job.id,
+          at: options.clock(),
+          only: {
+            libraryId: job.library_id,
+            relativeFileKey: job.file_key,
+            songId: job.track_id,
+          },
+        });
       }
-      db.prepare(
-        "UPDATE curation_tracks SET track_id=?,media_link_id=NULL,file_identity=NULL,binding_revision=NULL,validation='stale',tombstoned=1 WHERE library_id=? AND track_id=? AND (media_link_id IS NULL OR media_link_id=?)",
-      ).run('deleted-' + job.id, job.library_id, job.track_id, link);
+      const curated = db
+        .prepare(
+          'SELECT id FROM curation_tracks WHERE library_id=? AND track_id=? AND (media_link_id IS NULL OR media_link_id=?)',
+        )
+        .get(job.library_id, job.track_id, link);
+      if (curated) links.detachTrack(String(curated.id), 'deleted-' + job.id);
       const cutoff = job.through_sequence;
       listening.purgeDeletedFile(job.track_id, cutoff);
       db.prepare(

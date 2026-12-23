@@ -10,7 +10,8 @@ export interface SessionState {
   reason: 'expired' | null;
 }
 const capabilityRetryDelays = [1000, 3000, 10000] as const;
-export function createSessionStore(client: SessionClient) {
+/** The client signs in and reads the session itself; everything else uses the store's fetcher. */
+export function createSessionStore(client: SessionClient, fetcher: typeof fetch = fetch) {
   let state: SessionState = {
     status: 'loading',
     session: null,
@@ -21,6 +22,8 @@ export function createSessionStore(client: SessionClient) {
     reason: null,
   };
   let generation = 0;
+  /** Changes only when the signed-in session is replaced or ends. */
+  let sessionEpoch = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let capabilityRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let restoreInFlight: Promise<void> | undefined;
@@ -31,6 +34,7 @@ export function createSessionStore(client: SessionClient) {
   }
   function clear(reason: SessionState['reason'] = null) {
     generation++;
+    sessionEpoch++;
     clearTimeout(timer);
     clearTimeout(capabilityRetryTimer);
     update({
@@ -78,6 +82,7 @@ export function createSessionStore(client: SessionClient) {
   function setSession(session: CookieSession) {
     const sameSession =
       state.session?.csrfToken === session.csrfToken && state.session.username === session.username;
+    if (!sameSession) sessionEpoch++;
     update({
       session,
       status: 'signed-in',
@@ -102,6 +107,17 @@ export function createSessionStore(client: SessionClient) {
       }
     }
   }
+  /**
+   * A 401 ends the session that sent the request, but never one that has replaced it since.
+   * The answer to a request its screen has abandoned is ignored.
+   */
+  const sessionFetcher: typeof fetch = async (input, init) => {
+    const epoch = sessionEpoch;
+    const response = await fetcher(input, init);
+    const current = state.session !== null && epoch === sessionEpoch && !init?.signal?.aborted;
+    if (response.status === 401 && current) clear('expired');
+    return response;
+  };
   function restore({ background = false }: { background?: boolean } = {}) {
     if (state.busy) return Promise.resolve();
     if (restoreInFlight) return restoreInFlight;
@@ -133,8 +149,8 @@ export function createSessionStore(client: SessionClient) {
         listeners.delete(listener);
       };
     },
+    fetcher: sessionFetcher,
     restore,
-    expire: () => clear('expired'),
     async login(username: string, password: string) {
       if (state.busy) return;
       const version = ++generation;

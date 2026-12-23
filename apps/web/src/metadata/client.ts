@@ -1,5 +1,4 @@
 import {
-  apiErrorCodes,
   decodeMetadataChanges,
   decodeMetadataIntent,
   decodeMetadataRestorePreview,
@@ -13,7 +12,7 @@ import {
   type MetadataPreviewRequest,
   type OrganizationStatusTarget,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson, whileCurrent } from '../api/request';
 import { metadataRoutes as routes } from './routes';
 
 export interface MetadataMutationOptions {
@@ -63,77 +62,28 @@ export function createMetadataClient({
   isCurrent = () => true,
 }: { fetcher?: typeof fetch; apiOrigin?: string; isCurrent?: () => boolean } = {}) {
   let lifecycle = new AbortController();
-  async function request<T>(
+  function request<T>(
     path: string,
     decode: (value: unknown) => T,
     signal?: AbortSignal,
-    mutation?: { csrfToken: string; body: object | Blob; headers?: Record<string, string> },
-  ) {
-    const scope = lifecycle.signal;
-    const assertCurrent = () => {
-      if (scope.aborted || signal?.aborted || !isCurrent())
-        throw new DOMException('Obsolete metadata response', 'AbortError');
-    };
-    assertCurrent();
-    let response: Response;
-    try {
-      response = await fetcher(`${apiOrigin}${path}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.any([scope, ...(signal ? [signal] : []), AbortSignal.timeout(15000)]),
-        headers: {
-          Accept: 'application/json',
+    mutation?: { csrfToken: string; body: object; headers?: Record<string, string> },
+  ): Promise<T> {
+    const scope = AbortSignal.any([lifecycle.signal, ...(signal ? [signal] : [])]);
+    const current = () => !scope.aborted && isCurrent();
+    const answer = current()
+      ? requestJson(fetcher, `${apiOrigin}${path}`, decode, {
+          signal: scope,
           ...(mutation
             ? {
-                'X-Musiclatte-Client': 'web',
-                'X-CSRF-Token': mutation.csrfToken,
-                'Content-Type':
-                  mutation.body instanceof Blob ? mutation.body.type : 'application/json',
-                ...mutation.headers,
+                method: 'POST',
+                body: mutation.body,
+                csrfToken: mutation.csrfToken,
+                headers: mutation.headers,
               }
             : {}),
-        },
-        ...(mutation
-          ? {
-              method: 'POST',
-              body: mutation.body instanceof Blob ? mutation.body : JSON.stringify(mutation.body),
-            }
-          : {}),
-      });
-    } catch {
-      assertCurrent();
-      throw new ApiError('upstream_unavailable');
-    }
-    assertCurrent();
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      assertCurrent();
-      throw new ApiError(response.ok ? 'internal_error' : 'upstream_unavailable');
-    }
-    assertCurrent();
-    if (!response.ok) {
-      const candidate =
-        value && typeof value === 'object' && 'error' in value ? value.error : undefined;
-      const code =
-        candidate && typeof candidate === 'object' && 'code' in candidate
-          ? candidate.code
-          : undefined;
-      throw new ApiError(
-        response.status === 401
-          ? 'unauthenticated'
-          : response.status === 403
-            ? 'forbidden'
-            : (apiErrorCodes.find((item) => item === code) ?? 'upstream_unavailable'),
-      );
-    }
-    try {
-      return decode(value);
-    } catch {
-      throw new ApiError('internal_error');
-    }
+        })
+      : Promise.reject(new ApiError('upstream_unavailable'));
+    return whileCurrent(answer, current);
   }
   return {
     invalidate() {

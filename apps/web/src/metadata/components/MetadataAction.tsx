@@ -3,7 +3,6 @@ import type { MetadataSnapshot, MusicEntry } from '@musiclatte/contracts';
 import { IconAction } from '../../design/components/IconAction';
 import { Action } from '../../design/components/Action';
 import { messages } from '../../i18n';
-import { ApiError } from '../../auth/client';
 import { useMetadataSync, useOrganizationState } from '../MetadataSyncProvider';
 import { useMetadataUI } from '../MetadataUIProvider';
 import jobStyles from './MetadataJobStatus.module.css';
@@ -83,18 +82,16 @@ export function MetadataAction({ song }: { song: MusicEntry }) {
         (result) => {
           if (!controller.signal.aborted) setSnapshot(result);
         },
-        (reason) => {
+        () => {
           if (controller.signal.aborted) return;
-          if (reason instanceof ApiError && reason.code === 'unauthenticated')
-            ui.onUnauthenticated();
-          else setError(true);
+          setError(true);
         },
       )
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [expanded, attempt, song.id, sync.client, ui.canEdit, ui.onUnauthenticated]);
+  }, [expanded, attempt, song.id, sync.client, ui.canEdit]);
   if (!ui.canEdit) return null;
   const copy = messages[ui.locale];
   const organizationState =

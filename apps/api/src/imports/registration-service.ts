@@ -1,10 +1,10 @@
 import type { ImportPublicationProtection } from './worker-runner.js';
 import {
   createRegistrationCycle,
-  RegistrationFailure,
   type RegistrationCycleOptions,
   type RegistrationWorkSource,
 } from './registration-cycle.js';
+import { commitImportRegistration } from './worker-state.js';
 
 export interface RegistrationOptions extends RegistrationCycleOptions {
   mediaProtection?: ImportPublicationProtection;
@@ -58,26 +58,7 @@ export function createRegistrationService(options: RegistrationOptions) {
       const commit = () =>
         database.transaction(() => {
           owned();
-          const current = db
-            .prepare(
-              "SELECT 1 FROM import_items i JOIN media_links m ON m.id=i.media_link_id JOIN import_jobs j ON j.id=i.job_id WHERE i.id=? AND i.stage='registering' AND m.id=? AND m.relative_file_key=? AND m.library_id=? AND j.library_id=m.library_id",
-            )
-            .get(item.id, item.mediaId, item.relativeFileKey, item.libraryId);
-          if (!current) throw new RegistrationFailure('registration_conflict');
-          const at = cycle.now();
-          db.prepare(
-            "UPDATE media_links SET gonic_song_id=?,availability='available',revision=revision+1,validated_at=? WHERE id=?",
-          ).run(songId, at, item.mediaId);
-          const event = db
-            .prepare(
-              'UPDATE download_events SET registered_at=? WHERE import_item_id=? AND registered_at IS NULL',
-            )
-            .run(at, item.id);
-          if (event.changes !== 1) throw new RegistrationFailure('registration_conflict');
-          db.prepare(
-            "UPDATE import_items SET stage='ready',ready_at=?,stage_changed_at=?,lease_owner=NULL,lease_expires_at=NULL WHERE id=?",
-          ).run(at, at, item.id);
-          db.prepare('DELETE FROM registration_attempts WHERE item_id=?').run(item.id);
+          commitImportRegistration(db, item, songId, cycle.now());
         });
       if (options.mediaProtection) {
         const protection = options.mediaProtection;

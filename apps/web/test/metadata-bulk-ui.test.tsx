@@ -112,7 +112,6 @@ it('should review dirty bulk fields with every original file revision', async ()
     canLyrics: false,
     onSubmitted: () => {},
     onClose: () => {},
-    onUnauthenticated: () => {},
   };
   try {
     const view = render(
@@ -214,7 +213,6 @@ it('should require explicit exclusion and retain the selected occurrence count',
         apiOrigin=""
         onClose={() => {}}
         onSubmitted={() => {}}
-        onUnauthenticated={() => {}}
       />,
     );
     await waitFor(() =>
@@ -249,7 +247,6 @@ it('should offer bulk editing from the existing loaded selection toolbar', async
     canHistory: true,
     open: () => {},
     accept: () => {},
-    onUnauthenticated: () => {},
   } as never);
   try {
     render(
@@ -266,7 +263,6 @@ it('should offer bulk editing from the existing loaded selection toolbar', async
           apiOrigin=""
           csrfToken="synthetic"
           canWrite={false}
-          onUnauthenticated={() => {}}
         />
       </SelectionProvider>,
     );
@@ -329,7 +325,6 @@ it('should retry only the failed item with its fresh revision after review', asy
         client={client as never}
         csrfToken="synthetic"
         onSubmitted={() => {}}
-        onUnauthenticated={() => {}}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Review failed songs for retry' }));

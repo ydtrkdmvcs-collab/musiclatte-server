@@ -55,8 +55,7 @@ async function loadFolderTrail(client: MusicClient, current: MusicDirectory, sig
         { kind: 'folder', id: parent, query: new URLSearchParams() },
         signal,
       );
-    } catch (error) {
-      if (errorCode(error) === 'unauthenticated') throw error;
+    } catch {
       break;
     }
     if (data.kind !== 'folder') break;
@@ -72,7 +71,6 @@ export function MusicPage({
   locale,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   canStream,
   canRandom,
   canWritePlaylists,
@@ -88,7 +86,6 @@ export function MusicPage({
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
   canStream: boolean;
   canRandom: boolean;
   canWritePlaylists: boolean;
@@ -194,10 +191,6 @@ export function MusicPage({
       (error) => {
         if (!current) return;
         const code = errorCode(error);
-        if (code === 'unauthenticated') {
-          onUnauthenticated();
-          return;
-        }
         setState((previous) => ({ ...previous, error: code, loading: false }));
       },
     );
@@ -205,7 +198,7 @@ export function MusicPage({
       current = false;
       controller.abort();
     };
-  }, [route, client, location, attempt, onUnauthenticated, q, metadataVersion, metadata.client]);
+  }, [route, client, location, attempt, q, metadataVersion, metadata.client]);
   useEffect(() => {
     if (state.key !== location || state.loading) return;
     const top = window.history.state?.musicScroll;
@@ -243,20 +236,14 @@ export function MusicPage({
       directories: [currentDirectory],
     });
     if (currentDirectory.parent)
-      void loadFolderTrail(client, currentDirectory, controller.signal).then(
-        (directories) => {
-          if (active)
-            setFolderTrail({ key: location, currentId: currentDirectory.id, directories });
-        },
-        (error) => {
-          if (active && errorCode(error) === 'unauthenticated') onUnauthenticated();
-        },
-      );
+      void loadFolderTrail(client, currentDirectory, controller.signal).then((directories) => {
+        if (active) setFolderTrail({ key: location, currentId: currentDirectory.id, directories });
+      });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [client, currentDirectory, location, onUnauthenticated]);
+  }, [client, currentDirectory, location]);
   const visibleFolderTrail =
     currentDirectory &&
     folderTrail?.key === location &&
@@ -343,7 +330,6 @@ export function MusicPage({
         apiOrigin={apiOrigin}
         csrfToken={csrfToken}
         canWrite={canWritePlaylists}
-        onUnauthenticated={onUnauthenticated}
       />
     ) : undefined;
   useMetadataSelectionRebase({
@@ -426,7 +412,6 @@ export function MusicPage({
           onDismiss={dismissDeletion}
           onComplete={refreshDeleted}
           onBusyChange={setDeletionBusy}
-          onUnauthenticated={onUnauthenticated}
         />
       )}
       <div className={styles.topline}>
@@ -641,7 +626,6 @@ export function MusicPage({
           fetcher={fetcher}
           apiOrigin={apiOrigin}
           coverUrl={player.coverUrl}
-          onUnauthenticated={onUnauthenticated}
         />
       )}
       {data?.kind === 'album' && (

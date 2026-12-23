@@ -12,13 +12,11 @@ export function PlayerSurface({
   fetcher,
   apiOrigin,
   scope,
-  onUnauthenticated,
 }: {
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
   scope: string;
-  onUnauthenticated: () => void;
 }) {
   const { state, coverUrl } = usePlayer();
   const root = useRef<HTMLDivElement>(null);
@@ -71,7 +69,6 @@ export function PlayerSurface({
           coverUrl={coverUrl}
           locale={locale}
           onClose={closeDetails}
-          onUnauthenticated={onUnauthenticated}
         />
       )}
     </div>

@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { MetadataJob, MetadataSnapshot } from '@musiclatte/contracts';
+import en from '../src/i18n/en.json';
 import type { MetadataClient } from '../src/metadata/client';
 afterEach(cleanup);
 const snapshot: MetadataSnapshot = {
@@ -103,7 +104,6 @@ function makeSUT() {
       client,
       csrfToken: 'csrf',
       onSubmitted: vi.fn(),
-      onUnauthenticated: vi.fn(),
       onRefresh: vi.fn(),
       onEdit: vi.fn(),
     },
@@ -238,4 +238,17 @@ it('should resend an uncertain restore using the exact same operation', async ()
   fireEvent.click(await screen.findByRole('button', { name: messages.en['metadata.resend'] }));
   await waitFor(() => expect(c.restore).toHaveBeenCalledTimes(2));
   expect(c.restore.mock.calls[0]![1]).toEqual(c.restore.mock.calls[1]![1]);
+});
+
+/** The server refused before touching the file, so the outcome is known. */
+it('should report a rejected write proof as a refusal, not an unknown outcome', async () => {
+  const { MetadataRecovery } = await component();
+  const { ApiError } = await import('../src/auth/client');
+  const c = makeSUT();
+  c.restore.mockRejectedValue(new ApiError('csrf_rejected'));
+  render(<MetadataRecovery {...c.props} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Review original restore' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore original file' }));
+  await screen.findByText(en['metadata.recoveryDenied']);
+  expect(screen.queryByText(en['metadata.uncertain'])).toBeNull();
 });

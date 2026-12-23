@@ -14,9 +14,12 @@ import { posix } from 'node:path';
 import type { ManagementDatabase } from '../storage/database.js';
 import {
   createExternalWatchRepository,
-  type ExternalFileFingerprint,
   type ExternalWatchContinuation,
 } from '../storage/external-watch-repository.js';
+import {
+  externalFileFingerprint,
+  type ExternalFileFingerprint,
+} from './external-file-fingerprint.js';
 import { validateRelativeKey } from './policy.js';
 
 interface InventoryTarget {
@@ -291,14 +294,7 @@ export function createExternalWatchInventory(options: InventoryOptions) {
           );
           if (!stage.has(relativeFileKey) && stage.size >= maxStagedEntries)
             return block(target, 'inventory_capacity', processed);
-          stage.set(relativeFileKey, {
-            device: stat.dev.toString(),
-            inode: stat.ino.toString(),
-            size: stat.size.toString(),
-            mtimeNs: stat.mtimeNs.toString(),
-            ctimeNs: stat.ctimeNs.toString(),
-            linkCount: Number(stat.nlink),
-          });
+          stage.set(relativeFileKey, externalFileFingerprint(stat));
         }
         continuation.directories.shift();
       }

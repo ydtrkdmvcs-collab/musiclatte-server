@@ -40,7 +40,6 @@ export function ShellFixture() {
       enabled
       fetcher={fetcher}
       apiOrigin=""
-      onUnauthenticated={() => undefined}
     >
       <AppShell
         base={import.meta.env.BASE_URL}

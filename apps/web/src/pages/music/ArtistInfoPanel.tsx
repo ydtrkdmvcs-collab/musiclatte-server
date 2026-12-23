@@ -16,7 +16,6 @@ export function ArtistInfoPanel({
   fetcher,
   apiOrigin,
   coverUrl,
-  onUnauthenticated,
 }: {
   artistId: string;
   artistName: string;
@@ -25,7 +24,6 @@ export function ArtistInfoPanel({
   fetcher: typeof fetch;
   apiOrigin: string;
   coverUrl: (id: string) => string;
-  onUnauthenticated: () => void;
 }) {
   const client = useMemo(() => createArtistInfoClient(fetcher, apiOrigin), [fetcher, apiOrigin]);
   const generation = useRef(0);
@@ -48,12 +46,11 @@ export function ArtistInfoPanel({
       (error) => {
         if (generation.current !== current) return;
         const code = errorCode(error);
-        if (code === 'unauthenticated') return onUnauthenticated();
         setState({ loading: false, error: code });
       },
     );
     return () => controller.abort();
-  }, [artistId, attempt, client, onUnauthenticated]);
+  }, [artistId, attempt, client]);
   const copy = messages[locale];
   if (state.loading)
     return (

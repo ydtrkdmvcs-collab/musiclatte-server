@@ -169,16 +169,14 @@ export function ImportPage({
   fetcher,
   apiOrigin,
   csrfToken,
-  onUnauthenticated,
 }: {
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
-  onUnauthenticated: () => void;
 }) {
   const [store] = useState(() =>
-    createImportStore(createImportClient({ fetcher, apiOrigin }), csrfToken, onUnauthenticated),
+    createImportStore(createImportClient({ fetcher, apiOrigin }), csrfToken),
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const copy = messages[locale];

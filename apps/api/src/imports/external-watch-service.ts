@@ -1,14 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { constants, lstatSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import type { BigIntStats } from 'node:fs';
 import type { ManagementDatabase } from '../storage/database.js';
-import {
-  createExternalWatchRepository,
-  type ExternalFileFingerprint,
-} from '../storage/external-watch-repository.js';
+import { createExternalWatchRepository } from '../storage/external-watch-repository.js';
+import { externalFileFingerprint, sameExternalFile } from './external-file-fingerprint.js';
 import { resolveFileKey } from './file-keys.js';
 import { createMp3Inspector } from './mp3-inspector.js';
+import { validateRelativeKey } from './policy.js';
 
 interface ExpectedOwner {
   libraryId: string;
@@ -16,19 +14,13 @@ interface ExpectedOwner {
   username: string;
 }
 
-function fingerprint(stat: BigIntStats): ExternalFileFingerprint {
-  return {
-    device: stat.dev.toString(),
-    inode: stat.ino.toString(),
-    size: stat.size.toString(),
-    mtimeNs: stat.mtimeNs.toString(),
-    ctimeNs: stat.ctimeNs.toString(),
-    linkCount: Number(stat.nlink),
-  };
-}
-
-function sameFingerprint(stat: BigIntStats, expected: ExternalFileFingerprint | null): boolean {
-  return expected !== null && JSON.stringify(fingerprint(stat)) === JSON.stringify(expected);
+function supportedKey(key: string): boolean {
+  try {
+    validateRelativeKey(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function createExternalWatchService(options: {
@@ -86,6 +78,11 @@ export function createExternalWatchService(options: {
         limit: 1,
       })[0];
       if (!observation) return 'idle' as const;
+      // The scan ledger accepts names the library cannot address; only a rename makes them usable.
+      if (!supportedKey(observation.relativeFileKey)) {
+        finish(observation, 'unsupported_path', 0, 'rejected');
+        return 'rejected' as const;
+      }
       const stableSince = observation.stableSinceAt;
       // The opened file below supplies the second fingerprint observation;
       // unchanged inventory snapshots deliberately leave lastSeenAt untouched.
@@ -107,7 +104,7 @@ export function createExternalWatchService(options: {
           opened.nlink !== 1n ||
           before.dev !== opened.dev ||
           before.ino !== opened.ino ||
-          !sameFingerprint(opened, observation.fingerprint)
+          !sameExternalFile(externalFileFingerprint(opened), observation.fingerprint)
         )
           throw new Error('file_changed');
         const audio = await inspector.inspect(file, signal);
@@ -118,8 +115,8 @@ export function createExternalWatchService(options: {
           bigint: true,
         });
         if (
-          !sameFingerprint(after, observation.fingerprint) ||
-          !sameFingerprint(visible, observation.fingerprint) ||
+          !sameExternalFile(externalFileFingerprint(after), observation.fingerprint) ||
+          !sameExternalFile(externalFileFingerprint(visible), observation.fingerprint) ||
           opened.dev !== after.dev ||
           opened.ino !== after.ino ||
           opened.dev !== visible.dev ||

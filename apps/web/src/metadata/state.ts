@@ -55,10 +55,8 @@ export function applyMetadataChanges(
 /** Polling owns one cursor and one request per account/instance/policy generation. */
 export function createMetadataSyncStore({
   client,
-  onUnauthenticated,
 }: {
   client: Pick<MetadataClient, 'changes' | 'invalidate'>;
-  onUnauthenticated: () => void;
 }) {
   let state = initialMetadataState;
   let cursor: string | undefined;
@@ -109,7 +107,6 @@ export function createMetadataSyncStore({
       if (controller.signal.aborted || generation !== lifecycle) return;
       if (error instanceof ApiError && error.code === 'unauthenticated') {
         stop();
-        onUnauthenticated();
         return;
       }
       if (error instanceof ApiError && error.code === 'invalid_request' && cursor)

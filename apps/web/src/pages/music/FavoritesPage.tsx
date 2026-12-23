@@ -25,7 +25,6 @@ export function FavoritesPage({
   locale,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   canStream,
   canWritePlaylists,
   csrfToken,
@@ -35,7 +34,6 @@ export function FavoritesPage({
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
   canStream: boolean;
   canWritePlaylists: boolean;
   csrfToken: string;
@@ -75,7 +73,6 @@ export function FavoritesPage({
         apiOrigin={apiOrigin}
         csrfToken={csrfToken}
         canWrite={canWritePlaylists}
-        onUnauthenticated={onUnauthenticated}
       />
     ) : undefined;
 

@@ -262,17 +262,6 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
       }
     }
   };
-  const externalRegistrationDue = (at: number) =>
-    Boolean(
-      options.database.connection
-        .prepare(
-          `SELECT 1 FROM external_file_observations
-           WHERE state='registering' AND next_attempt_at<=?
-             AND (lease_expires_at IS NULL OR lease_expires_at<=?) LIMIT 1`,
-        )
-        .get(at, at),
-    );
-
   return {
     async runOnce(signal = new AbortController().signal): Promise<boolean> {
       if (closed || signal.aborted) return false;
@@ -323,7 +312,7 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
             emit({ event: 'external_watch_admission', failureCode: 'admission_unavailable' });
         }
       }
-      if (at >= nextRegistrationAt && externalRegistrationDue(at)) {
+      if (at >= nextRegistrationAt && repository.registrationDue(at)) {
         nextRegistrationAt = at + externalWatchIntervals.dueMs;
         try {
           const worked = await registration.runOnce(signal);

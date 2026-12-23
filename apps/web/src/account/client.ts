@@ -1,9 +1,5 @@
-import {
-  apiErrorCodes,
-  type AccountSummaryResponse,
-  type ApiErrorCode,
-} from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import type { AccountSummaryResponse } from '@musiclatte/contracts';
+import { ApiError, requestJson } from '../api/request';
 
 function decodeAccountSummary(value: unknown): AccountSummaryResponse {
   if (!value || typeof value !== 'object') throw new ApiError('internal_error');
@@ -29,41 +25,8 @@ export function createAccountSummaryClient({
   apiOrigin = '',
 }: { fetcher?: typeof fetch; apiOrigin?: string } = {}) {
   return {
-    async read(signal: AbortSignal): Promise<AccountSummaryResponse> {
-      let response: Response;
-      try {
-        response = await fetcher(`${apiOrigin}/api/v1/account/summary`, {
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: { Accept: 'application/json' },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        });
-      } catch {
-        throw new ApiError('upstream_unavailable');
-      }
-      if (!response.ok) {
-        let code: ApiErrorCode =
-          response.status === 401
-            ? 'unauthenticated'
-            : response.status === 403
-              ? 'forbidden'
-              : 'upstream_unavailable';
-        try {
-          const value = await response.json();
-          if (apiErrorCodes.includes(value?.error?.code)) code = value.error.code;
-        } catch {
-          /* Never surface an upstream body. */
-        }
-        throw new ApiError(code);
-      }
-      try {
-        return decodeAccountSummary(await response.json());
-      } catch (error) {
-        if (error instanceof ApiError) throw error;
-        throw new ApiError('internal_error');
-      }
-    },
+    read: (signal: AbortSignal): Promise<AccountSummaryResponse> =>
+      requestJson(fetcher, `${apiOrigin}/api/v1/account/summary`, decodeAccountSummary, { signal }),
   };
 }
 

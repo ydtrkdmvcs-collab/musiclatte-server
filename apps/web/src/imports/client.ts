@@ -1,5 +1,4 @@
 import {
-  apiErrorCodes,
   importFailureCodes,
   importStages,
   type ImportJob,
@@ -9,7 +8,7 @@ import {
   type ImportCreateRequest,
   type ImportRetryRequest,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson, type ApiRequest } from '../api/request';
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -111,82 +110,23 @@ export function createImportClient({
   fetcher = fetch,
   apiOrigin = '',
 }: { fetcher?: typeof fetch; apiOrigin?: string } = {}) {
-  async function request(
-    path: string,
-    signal: AbortSignal,
-    mutation?: { method: 'POST' | 'DELETE'; csrfToken: string; body?: object },
-  ): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await fetcher(`${apiOrigin}/api/v1/imports${path}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        headers: {
-          Accept: 'application/json',
-          ...(mutation
-            ? {
-                'X-Musiclatte-Client': 'web',
-                'X-CSRF-Token': mutation.csrfToken,
-                'Content-Type': 'application/json',
-              }
-            : {}),
-        },
-        ...(mutation
-          ? {
-              method: mutation.method,
-              ...(mutation.body ? { body: JSON.stringify(mutation.body) } : {}),
-            }
-          : {}),
-      });
-    } catch {
-      throw new ApiError('upstream_unavailable');
-    }
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      throw new ApiError(response.ok ? 'internal_error' : 'upstream_unavailable');
-    }
-    if (!response.ok) {
-      const candidate = record(value) && record(value.error) ? value.error.code : undefined;
-      const code = apiErrorCodes.find((code) => code === candidate);
-      throw new ApiError(
-        response.status === 401
-          ? 'unauthenticated'
-          : response.status === 403
-            ? 'forbidden'
-            : (code ?? 'upstream_unavailable'),
-      );
-    }
-    return value;
-  }
+  const url = (path = '') => `${apiOrigin}/api/v1/imports${path}`;
+  const detail = (path: string, request: ApiRequest) =>
+    requestJson(fetcher, url(path), decodeImportDetail, request);
   return {
-    async list(signal: AbortSignal, cursor?: string) {
-      return decodeImportList(
-        await request(cursor ? `?cursor=${encodeURIComponent(cursor)}` : '', signal),
-      );
-    },
-    async detail(id: string, signal: AbortSignal) {
-      return decodeImportDetail(await request(`/${encodeURIComponent(id)}`, signal));
-    },
-    async create(body: ImportCreateRequest, { csrfToken, signal }: MutationOptions) {
-      return decodeImportDetail(await request('', signal, { method: 'POST', csrfToken, body }));
-    },
-    async retry(id: string, body: ImportRetryRequest, { csrfToken, signal }: MutationOptions) {
-      return decodeImportDetail(
-        await request(`/${encodeURIComponent(id)}/retries`, signal, {
-          method: 'POST',
-          csrfToken,
-          body,
-        }),
-      );
-    },
-    async cancel(id: string, { csrfToken, signal }: MutationOptions) {
-      return decodeImportDetail(
-        await request(`/${encodeURIComponent(id)}`, signal, { method: 'DELETE', csrfToken }),
-      );
-    },
+    list: (signal: AbortSignal, cursor?: string) =>
+      requestJson(
+        fetcher,
+        url(cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''),
+        decodeImportList,
+        { signal },
+      ),
+    detail: (id: string, signal: AbortSignal) => detail(`/${encodeURIComponent(id)}`, { signal }),
+    create: (body: ImportCreateRequest, options: MutationOptions) =>
+      detail('', { ...options, method: 'POST', body }),
+    retry: (id: string, body: ImportRetryRequest, options: MutationOptions) =>
+      detail(`/${encodeURIComponent(id)}/retries`, { ...options, method: 'POST', body }),
+    cancel: (id: string, options: MutationOptions) =>
+      detail(`/${encodeURIComponent(id)}`, { ...options, method: 'DELETE' }),
   };
 }

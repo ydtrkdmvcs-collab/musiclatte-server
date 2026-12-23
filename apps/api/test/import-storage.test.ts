@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { importLifecycle } from '../../../tests/support/import-lifecycle.js';
 import {
   createLegacyV2,
   createTestContext,
@@ -269,50 +270,51 @@ describe('import storage repositories', () => {
     const c = await makeSUT();
     c.setNow(0);
     invoke(c.imports, 'createJob', jobInput({ items: [{ id: 'item-1', sourceId: 'video-1' }] }));
-    const other = c.importsFor(c.open());
-    const first = invoke<{ id: string; attempt: number } | null>(c.imports, 'claimNext', {
-      workerId: 'worker-a',
-      leaseDurationMs: 50,
-      engineVersion: 'nightly-1',
+    const first = importLifecycle(c.db, c.clock, { owner: 'worker-a', leaseMs: 50 });
+    const other = importLifecycle(c.open(), c.clock, { owner: 'worker-b', leaseMs: 100 });
+    expect(first.ledger.claim()).toMatchObject({
+      item: { id: 'item-1', attempt: 1 },
+      recovering: false,
     });
-    expect(first).toMatchObject({ id: 'item-1', attempt: 1 });
-    expect(
-      invoke(other, 'claimNext', {
-        workerId: 'worker-b',
-        leaseDurationMs: 50,
-        engineVersion: 'nightly-1',
-      }),
-    ).toBeNull();
+    expect(other.ledger.claim()).toBeNull();
 
     c.setNow(50);
-    expect(() =>
-      invoke(c.imports, 'renewLease', {
-        itemId: 'item-1',
-        workerId: 'worker-a',
-        leaseDurationMs: 50,
-      }),
-    ).toThrow('Import lease lost');
-    expect(
-      invoke<{ id: string; attempt: number } | null>(other, 'claimNext', {
-        workerId: 'worker-b',
-        leaseDurationMs: 50,
-        engineVersion: 'nightly-1',
-      }),
-    ).toMatchObject({ id: 'item-1', attempt: 2 });
-    expect(() =>
-      invoke(c.imports, 'renewLease', {
-        itemId: 'item-1',
-        workerId: 'worker-a',
-        leaseDurationMs: 50,
-      }),
-    ).toThrow('Import lease lost');
-    expect(
-      invoke(other, 'renewLease', {
-        itemId: 'item-1',
-        workerId: 'worker-b',
-        leaseDurationMs: 100,
-      }),
-    ).toMatchObject({ leaseExpiresAt: 150 });
+    expect(() => first.ledger.heartbeat('item-1')).toThrow('worker_lease_lost');
+    expect(other.ledger.claim()).toMatchObject({
+      item: { id: 'item-1', attempt: 2 },
+      recovering: true,
+    });
+    expect(() => first.ledger.heartbeat('item-1')).toThrow('worker_lease_lost');
+    c.setNow(100);
+    other.ledger.heartbeat('item-1');
+    expect(c.imports.getJob('job-1')!.items[0]).toMatchObject({ leaseExpiresAt: 200 });
+  });
+
+  /** One download runs at a time, and interrupted publication is finished before new work. */
+  it('should limit downloads to one and recover publication first', async () => {
+    const c = await makeSUT();
+    c.setNow(0);
+    invoke(c.imports, 'createJob', jobInput());
+    const worker = importLifecycle(c.db, c.clock, { leaseMs: 50 });
+    const other = importLifecycle(c.open(), c.clock, { owner: 'other', leaseMs: 50 });
+    expect(worker.claim().id).toBe('item-1');
+    expect(other.ledger.claim()).toBeNull();
+    worker.ledger.finish('item-1', false, 'download_failed');
+    worker.startPublishing(worker.claim().id, 'Song [video-2].mp3');
+    invoke(c.imports, 'createJob', {
+      ...jobInput({ id: 'older-job', items: [{ id: 'item-0', sourceId: 'video-0' }] }),
+      operationIdHash: '1'.repeat(64),
+    });
+    c.db.connection.prepare("UPDATE import_jobs SET created_at=1 WHERE id='job-1'").run();
+
+    c.setNow(50);
+    expect(other.ledger.claim()).toMatchObject({ item: { id: 'item-2', stage: 'publishing' } });
+    other.ledger.complete('item-2', false);
+    expect(other.claim().id).toBe('item-0');
+    other.ledger.finish('item-0', false, 'download_failed');
+    // Registration belongs to the scan coordinator, so the download worker leaves it alone.
+    expect(c.imports.getJob('job-1')!.items[1]!.stage).toBe('registering');
+    expect(other.ledger.claim()).toBeNull();
   });
 
   /** Cancellation stops queued items but lets a published item finish registration exactly once. */
@@ -320,73 +322,54 @@ describe('import storage repositories', () => {
     const c = await makeSUT();
     c.setNow(0);
     invoke(c.imports, 'createJob', jobInput());
-    invoke(c.imports, 'claimNext', {
-      workerId: 'worker-a',
-      leaseDurationMs: 1000,
-      engineVersion: 'nightly-1',
-    });
-    expect(() =>
-      invoke(c.imports, 'advanceItem', {
-        itemId: 'item-1',
-        workerId: 'worker-a',
-        stage: 'ready',
-      }),
-    ).toThrow('Invalid import transition');
-    expect(
-      invoke(c.imports, 'advanceItem', {
-        itemId: 'item-1',
-        workerId: 'worker-a',
-        stage: 'downloading',
-        observed: {
-          title: 'Synthetic title',
-          channel: 'Synthetic channel',
-          channelId: 'channel-1',
-        },
-      }),
-    ).toMatchObject({
-      observedTitle: 'Synthetic title',
-      observedChannel: 'Synthetic channel',
-      observedChannelId: 'channel-1',
-    });
-    for (const stage of ['postprocessing', 'publishing']) {
-      invoke(c.imports, 'advanceItem', { itemId: 'item-1', workerId: 'worker-a', stage });
-    }
+    const worker = importLifecycle(c.db, c.clock);
+    worker.claim();
+    const observed = {
+      title: 'Synthetic title',
+      channel: 'Synthetic channel',
+      channelId: 'channel-1',
+    };
+    expect(() => worker.ledger.advance('item-1', 'postprocessing')).toThrow(
+      'worker_transition_invalid',
+    );
+    expect(() => worker.ledger.advance('item-1', 'downloading')).toThrow(
+      'worker_transition_invalid',
+    );
+    expect(() => worker.ledger.complete('item-1', false)).toThrow('worker_transition_invalid');
+    expect(() => worker.register('item-1', 'song-1')).toThrow('registration_conflict');
+    worker.startPublishing('item-1', 'Channel [channel-1]/Song [video-1].mp3');
+    expect(() => worker.ledger.advance('item-1', 'downloading', observed)).toThrow(
+      'worker_transition_invalid',
+    );
     expect(invoke(c.imports, 'requestCancel', 'job-1')).toMatchObject({
       status: 'running',
       items: [
-        { id: 'item-1', stage: 'publishing' },
+        {
+          id: 'item-1',
+          stage: 'publishing',
+          observedTitle: 'Synthetic title',
+          observedChannel: 'Synthetic channel',
+          observedChannelId: 'channel-1',
+        },
         { id: 'item-2', stage: 'cancelled' },
       ],
     });
-    const media = invoke<{ id: string }>(c.mediaLinks, 'create', {
-      id: 'media-1',
-      libraryId: 'library-1',
-      relativeFileKey: 'Channel [channel-1]/Song [video-1].mp3',
+    const { eventId, mediaLinkId } = worker.ledger.intent('item-1')!;
+    worker.ledger.complete('item-1', false);
+    expect(c.mediaLinks.get(mediaLinkId)).toMatchObject({
+      gonicSongId: null,
+      availability: 'unavailable',
+    });
+    expect(() => worker.ledger.complete('item-1', false)).toThrow('worker_lease_lost');
+    worker.register('item-1', 'song-1');
+    expect(c.imports.getJob('job-1')!.items[0]).toMatchObject({ stage: 'ready', mediaLinkId });
+    expect(c.mediaLinks.get(mediaLinkId)).toMatchObject({
       gonicSongId: 'song-1',
+      availability: 'available',
     });
-    expect(media.id).toBe('media-1');
-    invoke(c.imports, 'recordPublished', {
-      itemId: 'item-1',
-      workerId: 'worker-a',
-      eventId: 'event-1',
-      mediaLinkId: 'media-1',
-    });
-    expect(
-      invoke(c.imports, 'finishRegistration', {
-        itemId: 'item-1',
-        workerId: 'worker-a',
-        mediaLinkId: 'media-1',
-      }),
-    ).toMatchObject({ stage: 'ready', mediaLinkId: 'media-1' });
-    expect(() =>
-      invoke(c.imports, 'recordPublished', {
-        itemId: 'item-1',
-        workerId: 'worker-a',
-        eventId: 'event-2',
-        mediaLinkId: 'media-1',
-      }),
-    ).toThrow();
-    expect(invoke(c.imports, 'getDownloadEvent', 'event-1')).toMatchObject({
+    expect(() => worker.register('item-1', 'song-2')).toThrow('registration_conflict');
+    expect(c.mediaLinks.get(mediaLinkId)!.gonicSongId).toBe('song-1');
+    expect(invoke(c.imports, 'getDownloadEvent', eventId)).toMatchObject({
       importItemId: 'item-1',
       registeredAt: 0,
     });
@@ -397,34 +380,19 @@ describe('import storage repositories', () => {
     const c = await makeSUT();
     c.setNow(0);
     invoke(c.imports, 'createJob', jobInput());
-    invoke(c.imports, 'claimNext', {
-      workerId: 'worker-a',
-      leaseDurationMs: 100,
-      engineVersion: 'nightly-1',
-    });
-    invoke(c.imports, 'failItem', {
-      itemId: 'item-1',
-      workerId: 'worker-a',
-      failureCode: 'download_failed',
-    });
-    invoke(c.imports, 'claimNext', {
-      workerId: 'worker-a',
-      leaseDurationMs: 100,
-      engineVersion: 'nightly-1',
-    });
+    const worker = importLifecycle(c.db, c.clock);
+    worker.fail('download_failed');
     c.mediaLinks.create({
       id: 'media-existing',
       libraryId: 'library-1',
       relativeFileKey: 'Existing [video-2].mp3',
       gonicSongId: 'song-existing',
     });
-    expect(
-      invoke(c.imports, 'markDuplicate', {
-        itemId: 'item-2',
-        workerId: 'worker-a',
-        mediaLinkId: 'media-existing',
-      }),
-    ).toMatchObject({ stage: 'duplicate', mediaLinkId: 'media-existing' });
+    worker.markDuplicate(worker.claim().id, 'Existing [video-2].mp3');
+    expect(c.imports.getJob('job-1')!.items[1]).toMatchObject({
+      stage: 'duplicate',
+      mediaLinkId: 'media-existing',
+    });
     expect(
       invoke(c.imports, 'retryFailed', {
         sourceJobId: 'job-1',

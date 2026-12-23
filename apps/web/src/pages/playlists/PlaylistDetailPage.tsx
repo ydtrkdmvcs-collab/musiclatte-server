@@ -41,7 +41,6 @@ export function PlaylistDetailPage({
   locale,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   canStream,
   canWrite,
   canFavorites,
@@ -52,7 +51,6 @@ export function PlaylistDetailPage({
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
   canStream: boolean;
   canWrite: boolean;
   canFavorites: boolean;
@@ -93,7 +91,7 @@ export function PlaylistDetailPage({
 
   useEffect(() => {
     if (mutation) return;
-    const requestKey = [attempt, client, id, onUnauthenticated, metadataKey, metadata.client];
+    const requestKey = [attempt, client, id, metadataKey, metadata.client];
     if (completedRead.current?.every((value, index) => value === requestKey[index])) return;
     let current = true;
     const controller = new AbortController();
@@ -113,10 +111,6 @@ export function PlaylistDetailPage({
         if (!current) return;
         completedRead.current = requestKey;
         const code = error instanceof ApiError ? error.code : 'internal_error';
-        if (code === 'unauthenticated') {
-          onUnauthenticated();
-          return;
-        }
         setState({ key: id, error: code, loading: false });
       },
     );
@@ -124,7 +118,7 @@ export function PlaylistDetailPage({
       current = false;
       controller.abort();
     };
-  }, [attempt, client, id, onUnauthenticated, metadataKey, metadata.client, mutation]);
+  }, [attempt, client, id, metadataKey, metadata.client, mutation]);
 
   const playlist = state.key === id ? state.playlist : undefined;
   const error = state.key === id ? state.error : undefined;
@@ -234,8 +228,7 @@ export function PlaylistDetailPage({
         setEditError(error.code);
         setFocusRequest({ kind: 'conflict', songId: entry.song.id, position: entry.position });
       } else if (error instanceof ApiError) {
-        if (error.code === 'unauthenticated') onUnauthenticated();
-        else setEditError(error.code);
+        setEditError(error.code);
       } else setEditError('internal_error');
     } finally {
       setMutation(undefined);
@@ -340,7 +333,6 @@ export function PlaylistDetailPage({
               apiOrigin={apiOrigin}
               csrfToken={csrfToken}
               canWrite={canWrite}
-              onUnauthenticated={onUnauthenticated}
               onPlaylistUpdated={(updated) => {
                 if (updated.id !== playlist.id) return;
                 setState({ key: id, playlist: updated, loading: false });
@@ -493,8 +485,6 @@ export function PlaylistDetailPage({
                 } catch (error) {
                   if (error instanceof PlaylistMutationError && error.current)
                     setState({ key: id, playlist: error.current, loading: false });
-                  if (error instanceof ApiError && error.code === 'unauthenticated')
-                    onUnauthenticated();
                   throw error;
                 }
               }}
@@ -522,8 +512,6 @@ export function PlaylistDetailPage({
                 } catch (error) {
                   if (error instanceof PlaylistMutationError && error.current)
                     setState({ key: id, playlist: error.current, loading: false });
-                  if (error instanceof ApiError && error.code === 'unauthenticated')
-                    onUnauthenticated();
                   throw error;
                 }
               }}

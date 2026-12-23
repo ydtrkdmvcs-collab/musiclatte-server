@@ -1,16 +1,15 @@
-import {
-  apiErrorCodes,
-  type ApiErrorCode,
-  type MusicEntry,
-  type PlaylistDeleteResponse,
-  type PlaylistArtworkResponse,
-  type PlaylistDetail,
-  type PlaylistMutationOutcome,
-  type PlaylistMutationResponse,
-  type PlaylistOccurrence,
-  type PlaylistSummary,
+import type {
+  ApiErrorCode,
+  PlaylistDeleteResponse,
+  PlaylistArtworkResponse,
+  PlaylistDetail,
+  PlaylistMutationOutcome,
+  PlaylistMutationResponse,
+  PlaylistOccurrence,
+  PlaylistSummary,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson, type ApiRequest } from '../api/request';
+import { isMusicEntry } from '../music/entry';
 import type { PlaylistRoute } from './routes';
 
 export type PlaylistData =
@@ -39,23 +38,6 @@ function finiteNonnegative(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-function apiErrorCode(value: unknown): value is ApiErrorCode {
-  return typeof value === 'string' && apiErrorCodes.some((code) => code === value);
-}
-
-function musicEntry(value: unknown): value is MusicEntry {
-  return (
-    record(value) &&
-    typeof value.id === 'string' &&
-    typeof value.title === 'string' &&
-    typeof value.isDir === 'boolean' &&
-    ['artist', 'artistId', 'album', 'albumId', 'parent', 'coverArt'].every(
-      (key) => value[key] === undefined || typeof value[key] === 'string',
-    ) &&
-    (value.duration === undefined || finiteNonnegative(value.duration))
-  );
-}
-
 function playlistSummary(value: unknown): value is PlaylistSummary {
   return (
     record(value) &&
@@ -76,7 +58,7 @@ function occurrence(value: unknown): value is PlaylistOccurrence {
     record(value) &&
     Number.isSafeInteger(value.position) &&
     Number(value.position) >= 0 &&
-    musicEntry(value.song)
+    isMusicEntry(value.song)
   );
 }
 
@@ -134,183 +116,116 @@ function decodeDeleteResponse(value: unknown): PlaylistDeleteResponse {
   return value as unknown as PlaylistDeleteResponse;
 }
 
+function decodeArtwork(value: unknown, id: string): PlaylistArtworkResponse {
+  if (!record(value) || value.schemaVersion !== 1 || value.playlistId !== id)
+    throw new ApiError('internal_error');
+  const keys = Object.keys(value).sort().join(',');
+  if (value.coverState === 'fallback' && keys === 'coverState,playlistId,schemaVersion')
+    return { schemaVersion: 1, playlistId: id, coverState: 'fallback' };
+  if (
+    value.coverState === 'available' &&
+    keys === 'coverArt,coverState,playlistId,schemaVersion' &&
+    typeof value.coverArt === 'string' &&
+    value.coverArt.trim()
+  )
+    return {
+      schemaVersion: 1,
+      playlistId: id,
+      coverState: 'available',
+      coverArt: value.coverArt,
+    };
+  throw new ApiError('internal_error');
+}
+
+/** A conflicting edit carries the playlist as it is now, so the page can offer it. */
+function mutationRefusal(status: number, body: unknown): PlaylistMutationError | undefined {
+  if (
+    status === 409 &&
+    record(body) &&
+    body.schemaVersion === 1 &&
+    record(body.error) &&
+    (body.error.code === 'conflict' || body.error.code === 'outcome_unknown') &&
+    body.error.retryable === false &&
+    (body.current === undefined || playlistDetail(body.current))
+  )
+    return new PlaylistMutationError(body.error.code, body.current);
+  return undefined;
+}
+
 export function createPlaylistClient({
   fetcher = fetch,
   apiOrigin = '',
 }: { fetcher?: typeof fetch; apiOrigin?: string } = {}) {
-  async function request(
-    path: string,
-    signal: AbortSignal,
-    mutation?: { method: 'POST' | 'PATCH' | 'DELETE'; csrfToken: string; body: object },
-  ): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await fetcher(`${apiOrigin}${path}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          Accept: 'application/json',
-          ...(mutation
-            ? {
-                'Content-Type': 'application/json',
-                'X-Musiclatte-Client': 'web',
-                'X-CSRF-Token': mutation.csrfToken,
-              }
-            : {}),
-        },
-        ...(mutation ? { method: mutation.method, body: JSON.stringify(mutation.body) } : {}),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      });
-    } catch {
-      throw new ApiError('upstream_unavailable');
-    }
-
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      throw new ApiError(response.ok ? 'internal_error' : 'upstream_unavailable');
-    }
-
-    if (!response.ok) {
-      if (
-        response.status === 409 &&
-        record(value) &&
-        value.schemaVersion === 1 &&
-        record(value.error) &&
-        (value.error.code === 'conflict' || value.error.code === 'outcome_unknown') &&
-        value.error.retryable === false &&
-        (value.current === undefined || playlistDetail(value.current))
-      )
-        throw new PlaylistMutationError(value.error.code, value.current);
-
-      let code: ApiErrorCode =
-        response.status === 401
-          ? 'unauthenticated'
-          : response.status === 403
-            ? 'forbidden'
-            : response.status === 404
-              ? 'not_found'
-              : response.status === 422
-                ? 'invalid_request'
-                : 'upstream_unavailable';
-      if (record(value) && record(value.error) && apiErrorCode(value.error.code))
-        code = value.error.code;
-      throw new ApiError(code);
-    }
-    return value;
-  }
+  const request = <T>(path: string, decode: (value: unknown) => T, options: ApiRequest) =>
+    requestJson(fetcher, `${apiOrigin}/api/v1/playlists${path}`, decode, {
+      ...options,
+      statusCodes: { 422: 'invalid_request' },
+      refusal: mutationRefusal,
+    });
+  const edit = (
+    id: string,
+    expectedRevision: string,
+    change: object,
+    { csrfToken, operationId, signal }: PlaylistMutationOptions,
+  ): Promise<PlaylistMutationResponse> =>
+    request(`/${encodeURIComponent(id)}`, decodeMutationResponse, {
+      method: 'PATCH',
+      body: { operationId, expectedRevision, ...change },
+      csrfToken,
+      signal,
+    });
 
   return {
-    async artwork(id: string, signal: AbortSignal): Promise<PlaylistArtworkResponse> {
-      const value = await request(`/api/v1/playlists/${encodeURIComponent(id)}/artwork`, signal);
-      if (!record(value) || value.schemaVersion !== 1 || value.playlistId !== id)
-        throw new ApiError('internal_error');
-      const keys = Object.keys(value).sort().join(',');
-      if (value.coverState === 'fallback' && keys === 'coverState,playlistId,schemaVersion')
-        return { schemaVersion: 1, playlistId: id, coverState: 'fallback' };
-      if (
-        value.coverState === 'available' &&
-        keys === 'coverArt,coverState,playlistId,schemaVersion' &&
-        typeof value.coverArt === 'string' &&
-        value.coverArt.trim()
-      )
-        return {
-          schemaVersion: 1,
-          playlistId: id,
-          coverState: 'available',
-          coverArt: value.coverArt,
-        };
-      throw new ApiError('internal_error');
-    },
-    async read(route: PlaylistRoute, signal: AbortSignal): Promise<PlaylistData> {
-      const path =
-        route.kind === 'list'
-          ? '/api/v1/playlists'
-          : `/api/v1/playlists/${encodeURIComponent(route.id)}`;
-      return decodePlaylistResponse(await request(path, signal), route);
-    },
-    async create(
+    artwork: (id: string, signal: AbortSignal): Promise<PlaylistArtworkResponse> =>
+      request(`/${encodeURIComponent(id)}/artwork`, (value) => decodeArtwork(value, id), {
+        signal,
+      }),
+    read: (route: PlaylistRoute, signal: AbortSignal): Promise<PlaylistData> =>
+      request(
+        route.kind === 'list' ? '' : `/${encodeURIComponent(route.id)}`,
+        (value) => decodePlaylistResponse(value, route),
+        { signal },
+      ),
+    create: (
       name: string,
       { csrfToken, operationId, signal }: PlaylistMutationOptions,
-    ): Promise<PlaylistMutationResponse> {
-      return decodeMutationResponse(
-        await request('/api/v1/playlists', signal, {
-          method: 'POST',
-          csrfToken,
-          body: { operationId, name },
-        }),
-      );
-    },
-    async rename(
+    ): Promise<PlaylistMutationResponse> =>
+      request('', decodeMutationResponse, {
+        method: 'POST',
+        body: { operationId, name },
+        csrfToken,
+        signal,
+      }),
+    rename: (id: string, revision: string, name: string, options: PlaylistMutationOptions) =>
+      edit(id, revision, { action: 'rename', name }, options),
+    append: (
       id: string,
-      expectedRevision: string,
-      name: string,
-      { csrfToken, operationId, signal }: PlaylistMutationOptions,
-    ): Promise<PlaylistMutationResponse> {
-      return decodeMutationResponse(
-        await request(`/api/v1/playlists/${encodeURIComponent(id)}`, signal, {
-          method: 'PATCH',
-          csrfToken,
-          body: { operationId, expectedRevision, action: 'rename', name },
-        }),
-      );
-    },
-    async append(
-      id: string,
-      expectedRevision: string,
+      revision: string,
       songIds: readonly string[],
-      { csrfToken, operationId, signal }: PlaylistMutationOptions,
-    ): Promise<PlaylistMutationResponse> {
-      return decodeMutationResponse(
-        await request(`/api/v1/playlists/${encodeURIComponent(id)}`, signal, {
-          method: 'PATCH',
-          csrfToken,
-          body: { operationId, expectedRevision, action: 'append', songIds },
-        }),
-      );
-    },
-    async remove(
+      options: PlaylistMutationOptions,
+    ) => edit(id, revision, { action: 'append', songIds }, options),
+    remove: (
       id: string,
-      expectedRevision: string,
+      revision: string,
       occurrence: { position: number; songId: string },
-      { csrfToken, operationId, signal }: PlaylistMutationOptions,
-    ): Promise<PlaylistMutationResponse> {
-      return decodeMutationResponse(
-        await request(`/api/v1/playlists/${encodeURIComponent(id)}`, signal, {
-          method: 'PATCH',
-          csrfToken,
-          body: { operationId, expectedRevision, action: 'remove', occurrence },
-        }),
-      );
-    },
-    async reorder(
+      options: PlaylistMutationOptions,
+    ) => edit(id, revision, { action: 'remove', occurrence }, options),
+    reorder: (
       id: string,
-      expectedRevision: string,
+      revision: string,
       order: readonly number[],
-      { csrfToken, operationId, signal }: PlaylistMutationOptions,
-    ): Promise<PlaylistMutationResponse> {
-      return decodeMutationResponse(
-        await request(`/api/v1/playlists/${encodeURIComponent(id)}`, signal, {
-          method: 'PATCH',
-          csrfToken,
-          body: { operationId, expectedRevision, action: 'reorder', order },
-        }),
-      );
-    },
-    async delete(
+      options: PlaylistMutationOptions,
+    ) => edit(id, revision, { action: 'reorder', order }, options),
+    delete: (
       id: string,
       expectedRevision: string,
       { csrfToken, operationId, signal }: PlaylistMutationOptions,
-    ): Promise<PlaylistDeleteResponse> {
-      return decodeDeleteResponse(
-        await request(`/api/v1/playlists/${encodeURIComponent(id)}`, signal, {
-          method: 'DELETE',
-          csrfToken,
-          body: { operationId, expectedRevision },
-        }),
-      );
-    },
+    ): Promise<PlaylistDeleteResponse> =>
+      request(`/${encodeURIComponent(id)}`, decodeDeleteResponse, {
+        method: 'DELETE',
+        body: { operationId, expectedRevision },
+        csrfToken,
+        signal,
+      }),
   };
 }

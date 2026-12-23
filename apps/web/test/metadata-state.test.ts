@@ -59,7 +59,6 @@ describe('metadata synchronization state', () => {
     const invalidate = vi.fn();
     const store = module.createMetadataSyncStore({
       client: { changes, invalidate },
-      onUnauthenticated: vi.fn(),
     });
     store.start();
     await vi.advanceTimersByTimeAsync(0);
@@ -86,7 +85,6 @@ describe('metadata synchronization state', () => {
     const changes = vi.fn().mockRejectedValue(new ApiError('upstream_unavailable'));
     const store = module.createMetadataSyncStore({
       client: { changes, invalidate: vi.fn() },
-      onUnauthenticated: vi.fn(),
     });
     store.start();
     await vi.advanceTimersByTimeAsync(0);

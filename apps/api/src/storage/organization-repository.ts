@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { OrganizationStatusItem, OrganizationStatusTarget } from '@musiclatte/contracts';
 import type { ManagementDatabase } from './database.js';
+import { createMediaLinkChanges } from './media-link-repository.js';
 import { validateExistingRelativeKey, validateRelativeKey } from '../imports/policy.js';
 import {
   advanceOrganizationState,
@@ -216,6 +217,7 @@ export function createOrganizationRepository(options: {
 }) {
   const { database, clock } = options;
   const db = database.connection;
+  const links = createMediaLinkChanges(db);
   const now = () => {
     const value = clock();
     if (!Number.isSafeInteger(value) || value < 0) throw new Error('invalid_time');
@@ -1333,9 +1335,7 @@ export function createOrganizationRepository(options: {
               aliasOwned);
           if (currentInvalid || invalidApprovedReplacement || invalidAutomaticAdoption)
             throw new Error('conflict');
-          db.prepare(
-            "UPDATE media_links SET relative_file_key=?,gonic_song_id=NULL,availability='unavailable',revision=revision+1,validated_at=? WHERE id=?",
-          ).run(retiredKey, now(), aliasId);
+          links.retire({ id: aliasId, retiredKey, at: now() });
           if (replacementApproved) replacedTrackRef = text(candidate!.id);
           else adoptedTrackRef = text(candidate!.id);
         }
@@ -1344,9 +1344,13 @@ export function createOrganizationRepository(options: {
           link.gonic_song_id !== input.newTrackId ||
           link.availability !== 'available'
         )
-          db.prepare(
-            "UPDATE media_links SET relative_file_key=?,gonic_song_id=?,availability='available',revision=revision+1,validated_at=? WHERE id=? AND revision=?",
-          ).run(targetKey, input.newTrackId, now(), mediaLinkId, integer(link.revision));
+          links.rebind({
+            id: mediaLinkId,
+            revision: integer(link.revision),
+            relativeFileKey: targetKey,
+            songId: input.newTrackId,
+            at: now(),
+          });
         const rebound = db.prepare('SELECT revision FROM media_links WHERE id=?').get(mediaLinkId)!;
         db.prepare('UPDATE metadata_items SET current_track_id=? WHERE media_link_id=?').run(
           input.newTrackId,
@@ -1368,22 +1372,14 @@ export function createOrganizationRepository(options: {
               )
               .get(libraryId, retiredTrackId, replacedTrackRef);
             if (retiredConflict) throw new Error('conflict');
-            db.prepare(
-              "UPDATE curation_tracks SET track_id=?,media_link_id=NULL,file_identity=NULL,binding_revision=NULL,validation='stale',tombstoned=1 WHERE id=?",
-            ).run(retiredTrackId, replacedTrackRef);
-          } else {
-            db.prepare(
-              "UPDATE curation_tracks SET media_link_id=NULL,file_identity=NULL,binding_revision=NULL,validation='stale',tombstoned=1 WHERE id=?",
-            ).run(replacedTrackRef);
-          }
+            links.detachTrack(replacedTrackRef, retiredTrackId);
+          } else links.detachTrack(replacedTrackRef);
           db.prepare(
             "UPDATE curation_tracks SET track_id=?,file_identity=?,binding_revision=?,format='mp3',tombstoned=0 WHERE id=?",
           ).run(input.newTrackId, input.targetFileIdentity, integer(rebound.revision), trackRef);
           event(input.itemId, 'target_alias_replaced', {});
         } else if (adoptedTrackRef && trackRef) {
-          db.prepare(
-            "UPDATE curation_tracks SET media_link_id=NULL,file_identity=NULL,binding_revision=NULL,validation='stale',tombstoned=1 WHERE id=?",
-          ).run(trackRef);
+          links.detachTrack(trackRef);
           db.prepare(
             "UPDATE curation_tracks SET media_link_id=?,file_identity=?,binding_revision=?,format='mp3',tombstoned=0 WHERE id=?",
           ).run(mediaLinkId, input.targetFileIdentity, integer(rebound.revision), adoptedTrackRef);

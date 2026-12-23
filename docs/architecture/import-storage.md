@@ -14,6 +14,8 @@ paths are not stored.
 - `media_links` maps one validated POSIX relative file key to one gonic song ID within a library.
   Repository and SQL constraints reject absolute, drive-prefixed, backslash, empty-segment, and
   traversal keys.
+  Every change goes through the named changes in `storage/media-link-repository.ts`, inside the
+  caller's transaction, and raises the revision by one.
 - `download_events` records one final-file publication per import item. Registration time is
   written only when the exact library-scoped media link completes the item.
 - `engine_state` and `worker_state` are singleton rows. They store version/check/health state,
@@ -38,18 +40,23 @@ links, or download events.
 
 ## Item transitions
 
-| Current                                     | Operation            | Next                             | Required state                                         |
-| ------------------------------------------- | -------------------- | -------------------------------- | ------------------------------------------------------ |
-| queued or expired nonterminal               | `claimNext`          | resolving or same recovery stage | new owner, future lease, fixed engine version          |
-| resolving                                   | `advanceItem`        | downloading                      | observed title/channel/channel ID                      |
-| downloading                                 | `advanceItem`        | postprocessing                   | current unexpired lease owner                          |
-| postprocessing                              | `advanceItem`        | publishing                       | current unexpired lease owner                          |
-| publishing                                  | `recordPublished`    | registering                      | unique event inserted atomically                       |
-| registering                                 | `finishRegistration` | ready                            | same-library media link and event registration         |
-| resolving/downloading/postprocessing        | `failItem`           | failed                           | nonempty failure code                                  |
-| resolving                                   | `markDuplicate`      | duplicate                        | existing same-library media link                       |
-| queued/resolving/downloading/postprocessing | `requestCancel`      | cancelled                        | lease cleared                                          |
-| publishing/registering                      | `requestCancel`      | unchanged                        | published file is preserved and registration continues |
+| Current                                                        | Operation                  | Next                | Required state                                                 |
+| -------------------------------------------------------------- | -------------------------- | ------------------- | -------------------------------------------------------------- |
+| queued                                                         | `claim`                    | resolving           | no other unexpired download anywhere                           |
+| resolving/downloading/postprocessing/publishing, lease expired | `claim`                    | unchanged           | recovery; publishing is recovered first                        |
+| resolving                                                      | `advance`                  | downloading         | observed title/channel/channel ID                              |
+| downloading                                                    | `advance`                  | postprocessing      | current unexpired lease owner                                  |
+| postprocessing, or resolving for a duplicate                   | `saveIntent`               | publishing          | durable publish intent                                         |
+| publishing                                                     | `complete`                 | registering         | media link and unique event inserted atomically, lease cleared |
+| publishing                                                     | `complete` as duplicate    | duplicate           | existing or new pending media link, no event                   |
+| any leased stage with nothing published                        | `finish`                   | failed or cancelled | failure code unless cancelled                                  |
+| registering                                                    | `commitImportRegistration` | ready               | registration cycle owner, exact path, event registered         |
+| queued                                                         | `requestCancel`            | cancelled           | none                                                           |
+| resolving through registering                                  | `requestCancel`            | unchanged           | the worker observes the request and finishes or publishes      |
+
+`imports/worker-state.ts` owns every transition except creating a job and cancelling queued items,
+which `createImportRepository` performs. Tests drive items through the same operations with
+`tests/support/import-lifecycle.ts`.
 
 At the exact expiry instant a lease is expired for both renewal and reclaim. Terminal
 `ready`, `failed`, `cancelled`, and `duplicate` rows are never claimable.

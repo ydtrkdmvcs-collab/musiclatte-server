@@ -8,7 +8,7 @@ import type {
   PlaylistMutationConflictResponse,
 } from '@musiclatte/contracts';
 import type { SessionService } from '../auth/session-service.js';
-import { ApiError } from '../auth/session-service.js';
+import { ApiError, libraryError } from '../auth/session-service.js';
 import type { SubsonicClient } from '../subsonic/client.js';
 import { SubsonicError } from '../subsonic/errors.js';
 import type {
@@ -134,14 +134,8 @@ function deleted(playlistId: string, replay = false): PlaylistDeleteResponse {
   };
 }
 
-function mapReadError(service: SessionService, verified: Verified, error: unknown): never {
-  if (error instanceof SubsonicError) {
-    if (error.kind === 'not_found' || error.httpStatus === 404)
-      throw new ApiError(404, 'not_found');
-    if (error.kind === 'protocol_incompatible') throw new ApiError(422, 'upstream_incompatible');
-    if (error.kind === 'invalid_request') throw new ApiError(400, 'invalid_request');
-  }
-  return service.rejectUpstream(error, verified.session.raw);
+function reject(service: SessionService, verified: Verified, error: unknown): never {
+  return service.rejectUpstream(libraryError(error), verified.session.raw);
 }
 
 async function current(
@@ -157,7 +151,7 @@ async function current(
       await verified.upstream.getPlaylist(playlistId, signal ? { signal } : undefined),
     );
   } catch (error) {
-    return mapReadError(service, verified, error);
+    return reject(service, verified, error);
   }
 }
 
@@ -230,15 +224,6 @@ function deterministic(error: unknown): boolean {
       'protocol_incompatible',
     ].includes(error.kind)
   );
-}
-
-function rejectWrite(service: SessionService, verified: Verified, error: unknown): never {
-  if (error instanceof SubsonicError) {
-    if (error.kind === 'invalid_request') throw new ApiError(400, 'invalid_request');
-    if (error.kind === 'not_found') throw new ApiError(404, 'not_found');
-    if (error.kind === 'protocol_incompatible') throw new ApiError(422, 'upstream_incompatible');
-  }
-  return service.rejectUpstream(error, verified.session.raw);
 }
 
 function sameReceipt(receipt: PlaylistOperationReceipt, keys: ReturnType<typeof operationKeys>) {
@@ -325,11 +310,8 @@ async function writePatch(
 
 export function createPlaylistMutationService(service: SessionService) {
   return {
-    async create(
-      verified: Verified,
-      request: PlaylistCreateRequest,
-      signal: AbortSignal,
-    ): Promise<MutationResult> {
+    /** Not cancellable: only Gonic's answer names the new playlist that a retry has to find. */
+    async create(verified: Verified, request: PlaylistCreateRequest): Promise<MutationResult> {
       const name = validName(request.name);
       const keys = operationKeys(service, verified, 'create', null, request);
       return lock.run(`${keys.identityKey}:create`, async () => {
@@ -350,11 +332,11 @@ export function createPlaylistMutationService(service: SessionService) {
           return claim.outcome === 'conflict' ? conflict('conflict') : conflict('outcome_unknown');
         let createdId: string | undefined;
         try {
-          createdId = (await verified.upstream.createPlaylist({ name, songIds: [], signal })).id;
+          createdId = (await verified.upstream.createPlaylist({ name, songIds: [] })).id;
         } catch (error) {
           if (deterministic(error)) {
             service.options.playlistOperations.markFailed(keys.identityKey, keys.operationIdHash);
-            return rejectWrite(service, verified, error);
+            return reject(service, verified, error);
           }
           service.options.playlistOperations.markUncertain(keys.identityKey, keys.operationIdHash);
           return conflict('outcome_unknown');
@@ -408,7 +390,7 @@ export function createPlaylistMutationService(service: SessionService) {
         } catch (error) {
           if (deterministic(error)) {
             service.options.playlistOperations.markFailed(keys.identityKey, keys.operationIdHash);
-            return rejectWrite(service, verified, error);
+            return reject(service, verified, error);
           }
           return reconcilePatch(
             service,
@@ -457,7 +439,7 @@ export function createPlaylistMutationService(service: SessionService) {
         } catch (error) {
           if (deterministic(error)) {
             service.options.playlistOperations.markFailed(keys.identityKey, keys.operationIdHash);
-            return rejectWrite(service, verified, error);
+            return reject(service, verified, error);
           }
         }
         let postflight: PlaylistDetail | undefined;

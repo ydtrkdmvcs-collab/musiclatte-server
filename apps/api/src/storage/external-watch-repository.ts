@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ManagementDatabase } from './database.js';
+import { createMediaLinkChanges } from './media-link-repository.js';
+import {
+  sameExternalFile,
+  type ExternalFileFingerprint,
+} from '../imports/external-file-fingerprint.js';
 
 const identityPattern = /^[a-f0-9]{64}$/;
 const states = new Set([
@@ -28,15 +33,6 @@ FROM external_watch_roots`;
 
 export type ExternalObservationState =
   'baseline' | 'settling' | 'validating' | 'registering' | 'ready' | 'absent' | 'rejected';
-
-export interface ExternalFileFingerprint {
-  device: number | bigint | string;
-  inode: number | bigint | string;
-  size: number | bigint | string;
-  mtimeNs: number | bigint | string;
-  ctimeNs: number | bigint | string;
-  linkCount: number;
-}
 
 export interface ExternalWatchContinuation {
   version: 1;
@@ -279,6 +275,7 @@ export function createExternalWatchRepository(options: {
 }) {
   const { database, clock } = options;
   const db = database.connection;
+  const links = createMediaLinkChanges(db);
   const now = () => {
     const value = clock();
     if (!integer(value)) throw new Error('Invalid external watch time');
@@ -549,30 +546,12 @@ export function createExternalWatchRepository(options: {
         input.entries.length > 100_000
       )
         throw new Error('Invalid external watch snapshot');
-      const staged = new Map<
-        string,
-        {
-          device: string;
-          inode: string;
-          size: string;
-          mtimeNs: string;
-          ctimeNs: string;
-          linkCount: number;
-        }
-      >();
+      const staged = new Map<string, ExternalFileFingerprint>();
       for (const entry of input.entries) {
         if (!validRelativeKey(entry.relativeFileKey) || !validFingerprint(entry.fingerprint))
           throw new Error('Invalid external watch snapshot');
-        const fingerprint = {
-          device: losslessInteger(entry.fingerprint.device)!,
-          inode: losslessInteger(entry.fingerprint.inode)!,
-          size: losslessInteger(entry.fingerprint.size)!,
-          mtimeNs: losslessInteger(entry.fingerprint.mtimeNs)!,
-          ctimeNs: losslessInteger(entry.fingerprint.ctimeNs)!,
-          linkCount: entry.fingerprint.linkCount,
-        };
         if (staged.has(entry.relativeFileKey)) throw new Error('Invalid external watch snapshot');
-        staged.set(entry.relativeFileKey, fingerprint);
+        staged.set(entry.relativeFileKey, entry.fingerprint);
       }
       const timestamp = now();
       database.transaction(() => {
@@ -639,17 +618,11 @@ export function createExternalWatchRepository(options: {
             (observation.state === 'absent' && observation.eventId !== null)
           )
             continue;
-          const previous = observation.fingerprint;
-          const changed =
-            observation.state === 'absent' ||
-            !previous ||
-            previous.device !== fingerprint.device ||
-            previous.inode !== fingerprint.inode ||
-            previous.size !== fingerprint.size ||
-            previous.mtimeNs !== fingerprint.mtimeNs ||
-            previous.ctimeNs !== fingerprint.ctimeNs ||
-            previous.linkCount !== fingerprint.linkCount;
-          if (!changed) continue;
+          if (
+            observation.state !== 'absent' &&
+            sameExternalFile(fingerprint, observation.fingerprint)
+          )
+            continue;
           db.prepare(
             `UPDATE external_file_observations SET
               state='settling',device=?,inode=?,size=?,mtime_ns=?,ctime_ns=?,link_count=?,
@@ -705,93 +678,18 @@ export function createExternalWatchRepository(options: {
       });
       return this.getRoot(input.libraryId, input.accountDirectory)!;
     },
-    completeRootScan(input: {
-      libraryId: string;
-      accountDirectory: string;
-      nextReconcileAt: number;
-    }) {
-      if (!integer(input.nextReconcileAt)) throw new Error('Invalid external watch retry');
-      const timestamp = now();
-      database.transaction(() => {
-        const root = db
-          .prepare(`${rootSelect} WHERE library_id=? AND account_directory=?`)
-          .get(input.libraryId, input.accountDirectory);
-        const decoded = root ? decodeRoot(root) : null;
-        if (!decoded || decoded.scanStartedAt === null)
-          throw new Error('Invalid external watch root');
-        const completedAt = Math.max(timestamp, decoded.scanStartedAt);
-        db.prepare(
-          `UPDATE external_file_observations SET
-            state='absent',device=NULL,inode=NULL,size=NULL,mtime_ns=NULL,ctime_ns=NULL,link_count=NULL,
-            stable_since_at=NULL,next_attempt_at=?,attempt=0,failure_code=NULL,
-            lease_owner=NULL,lease_expires_at=NULL,generation=generation+1
-           WHERE library_id=? AND account_directory=? AND state='settling' AND last_seen_at<?`,
-        ).run(timestamp, input.libraryId, input.accountDirectory, decoded.scanStartedAt);
-        db.prepare(
-          `UPDATE external_watch_roots SET
-            state='active',continuation_json=NULL,scan_completed_at=?,next_reconcile_at=?,
-            last_error_code=NULL,lease_owner=NULL,lease_expires_at=NULL,updated_at=?
-           WHERE library_id=? AND account_directory=?`,
-        ).run(
-          completedAt,
-          input.nextReconcileAt,
-          timestamp,
-          input.libraryId,
-          input.accountDirectory,
-        );
-      });
-      return this.getRoot(input.libraryId, input.accountDirectory)!;
-    },
-    observe(input: {
-      libraryId: string;
-      relativeFileKey: string;
-      accountDirectory: string;
-      identityKey: string;
-      state: ExternalObservationState;
-      fingerprint: ExternalFileFingerprint | null;
-      nextAttemptAt: number;
-    }) {
-      if (
-        !text(input.libraryId) ||
-        !validRelativeKey(input.relativeFileKey) ||
-        !validAccountDirectory(input.accountDirectory) ||
-        !identityPattern.test(input.identityKey) ||
-        !states.has(input.state) ||
-        !integer(input.nextAttemptAt) ||
-        (input.fingerprint !== null && !validFingerprint(input.fingerprint))
-      )
-        throw new Error('Invalid external observation');
-      const timestamp = now();
-      const fingerprint = input.fingerprint;
-      db.prepare(
-        `INSERT INTO external_file_observations(
-          library_id,relative_file_key,account_directory,identity_key,state,
-          device,inode,size,mtime_ns,ctime_ns,link_count,
-          first_seen_at,stable_since_at,last_seen_at,next_attempt_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(library_id,relative_file_key) DO UPDATE SET
-          last_seen_at=excluded.last_seen_at,
-          next_attempt_at=min(external_file_observations.next_attempt_at,excluded.next_attempt_at)`,
-      ).run(
-        input.libraryId,
-        input.relativeFileKey,
-        input.accountDirectory,
-        input.identityKey,
-        input.state,
-        fingerprint ? losslessInteger(fingerprint.device) : null,
-        fingerprint ? losslessInteger(fingerprint.inode) : null,
-        fingerprint ? losslessInteger(fingerprint.size) : null,
-        fingerprint ? losslessInteger(fingerprint.mtimeNs) : null,
-        fingerprint ? losslessInteger(fingerprint.ctimeNs) : null,
-        fingerprint?.linkCount ?? null,
-        timestamp,
-        input.state === 'settling' ? timestamp : null,
-        timestamp,
-        input.nextAttemptAt,
-      );
-      return readObservation(input.libraryId, input.relativeFileKey)!;
-    },
     getObservation: readObservation,
+    registrationDue(at: number): boolean {
+      return Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM external_file_observations
+             WHERE state='registering' AND next_attempt_at<=?
+               AND (lease_expires_at IS NULL OR lease_expires_at<=?) LIMIT 1`,
+          )
+          .get(at, at),
+      );
+    },
     listObservations(libraryId?: string) {
       const rows = libraryId
         ? db
@@ -799,117 +697,6 @@ export function createExternalWatchRepository(options: {
             .all(libraryId)
         : db.prepare(`${observationSelect} ORDER BY library_id,relative_file_key`).all();
       return rows.map(decodeObservation);
-    },
-    discover(input: {
-      libraryId: string;
-      relativeFileKey: string;
-      accountDirectory: string;
-      identityKey: string;
-      baseline: boolean;
-      fingerprint: ExternalFileFingerprint;
-      seenAt?: number;
-    }) {
-      if (
-        !text(input.libraryId) ||
-        !validRelativeKey(input.relativeFileKey) ||
-        !validAccountDirectory(input.accountDirectory) ||
-        !identityPattern.test(input.identityKey) ||
-        typeof input.baseline !== 'boolean' ||
-        !validFingerprint(input.fingerprint) ||
-        (input.seenAt !== undefined && !integer(input.seenAt))
-      )
-        throw new Error('Invalid external observation');
-      const timestamp = now();
-      const seenAt = Math.max(timestamp, input.seenAt ?? timestamp);
-      const fingerprint = {
-        device: losslessInteger(input.fingerprint.device)!,
-        inode: losslessInteger(input.fingerprint.inode)!,
-        size: losslessInteger(input.fingerprint.size)!,
-        mtimeNs: losslessInteger(input.fingerprint.mtimeNs)!,
-        ctimeNs: losslessInteger(input.fingerprint.ctimeNs)!,
-        linkCount: input.fingerprint.linkCount,
-      };
-      const existing = readObservation(input.libraryId, input.relativeFileKey);
-      if (!existing) {
-        const state = input.baseline ? 'baseline' : 'settling';
-        db.prepare(
-          `INSERT INTO external_file_observations(
-            library_id,relative_file_key,account_directory,identity_key,state,
-            device,inode,size,mtime_ns,ctime_ns,link_count,
-            first_seen_at,stable_since_at,last_seen_at,next_attempt_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        ).run(
-          input.libraryId,
-          input.relativeFileKey,
-          input.accountDirectory,
-          input.identityKey,
-          state,
-          fingerprint.device,
-          fingerprint.inode,
-          fingerprint.size,
-          fingerprint.mtimeNs,
-          fingerprint.ctimeNs,
-          fingerprint.linkCount,
-          timestamp,
-          state === 'settling' ? timestamp : null,
-          seenAt,
-          timestamp,
-        );
-        return readObservation(input.libraryId, input.relativeFileKey)!;
-      }
-      if (
-        existing.accountDirectory !== input.accountDirectory ||
-        existing.identityKey !== input.identityKey
-      )
-        throw new Error('Storage unavailable');
-      if (
-        !['settling', 'absent'].includes(existing.state) ||
-        (existing.state === 'absent' && existing.eventId !== null)
-      ) {
-        db.prepare(
-          `UPDATE external_file_observations SET last_seen_at=?
-           WHERE library_id=? AND relative_file_key=?`,
-        ).run(seenAt, input.libraryId, input.relativeFileKey);
-        return readObservation(input.libraryId, input.relativeFileKey)!;
-      }
-      const previous = existing.fingerprint;
-      const changed =
-        existing.state === 'absent' ||
-        !previous ||
-        previous.device !== fingerprint.device ||
-        previous.inode !== fingerprint.inode ||
-        previous.size !== fingerprint.size ||
-        previous.mtimeNs !== fingerprint.mtimeNs ||
-        previous.ctimeNs !== fingerprint.ctimeNs ||
-        previous.linkCount !== fingerprint.linkCount;
-      db.prepare(
-        changed
-          ? `UPDATE external_file_observations SET
-              state='settling',device=?,inode=?,size=?,mtime_ns=?,ctime_ns=?,link_count=?,
-              stable_since_at=?,last_seen_at=?,next_attempt_at=?,attempt=0,failure_code=NULL,
-              event_id=NULL,media_link_id=NULL,lease_owner=NULL,lease_expires_at=NULL,
-              generation=generation+1
-             WHERE library_id=? AND relative_file_key=?`
-          : `UPDATE external_file_observations SET last_seen_at=?
-             WHERE library_id=? AND relative_file_key=?`,
-      ).run(
-        ...(changed
-          ? [
-              fingerprint.device,
-              fingerprint.inode,
-              fingerprint.size,
-              fingerprint.mtimeNs,
-              fingerprint.ctimeNs,
-              fingerprint.linkCount,
-              timestamp,
-              seenAt,
-              timestamp,
-            ]
-          : [seenAt]),
-        input.libraryId,
-        input.relativeFileKey,
-      );
-      return readObservation(input.libraryId, input.relativeFileKey)!;
     },
     finishClaim(input: {
       libraryId: string;
@@ -982,14 +769,6 @@ export function createExternalWatchRepository(options: {
             input.policyRevision,
           );
         const observation = readObservation(input.libraryId, input.relativeFileKey);
-        const expected = {
-          device: losslessInteger(input.fingerprint.device),
-          inode: losslessInteger(input.fingerprint.inode),
-          size: losslessInteger(input.fingerprint.size),
-          mtimeNs: losslessInteger(input.fingerprint.mtimeNs),
-          ctimeNs: losslessInteger(input.fingerprint.ctimeNs),
-          linkCount: input.fingerprint.linkCount,
-        };
         if (
           !owner ||
           !observation ||
@@ -998,7 +777,7 @@ export function createExternalWatchRepository(options: {
           observation.identityKey !== input.identityKey ||
           observation.leaseOwner !== input.workerId ||
           observation.generation !== input.generation ||
-          JSON.stringify(observation.fingerprint) !== JSON.stringify(expected)
+          !sameExternalFile(input.fingerprint, observation.fingerprint)
         )
           throw new Error('External observation lease lost');
         const internal = db
@@ -1048,16 +827,12 @@ export function createExternalWatchRepository(options: {
           ).run(input.libraryId, input.relativeFileKey);
           return { status: 'internal' as const };
         }
-        let media = db
-          .prepare('SELECT id FROM media_links WHERE library_id=? AND relative_file_key=?')
-          .get(input.libraryId, input.relativeFileKey) as { id?: unknown } | undefined;
-        if (!media) {
-          db.prepare(
-            "INSERT INTO media_links(id,library_id,relative_file_key,gonic_song_id,revision,availability,created_at,validated_at) VALUES(?,?,?,NULL,1,'unavailable',?,NULL)",
-          ).run(input.mediaLinkId, input.libraryId, input.relativeFileKey, now());
-          media = { id: input.mediaLinkId };
-        }
-        if (!text(media.id)) throw new Error('Storage unavailable');
+        const media = links.publish({
+          id: input.mediaLinkId,
+          libraryId: input.libraryId,
+          relativeFileKey: input.relativeFileKey,
+          at: now(),
+        });
         const completedAt = now();
         db.prepare(
           `INSERT INTO download_events(
@@ -1099,14 +874,6 @@ export function createExternalWatchRepository(options: {
         throw new Error('Invalid external registration');
       return database.transaction(() => {
         const observation = readObservation(input.libraryId, input.relativeFileKey);
-        const expected = {
-          device: losslessInteger(input.fingerprint.device),
-          inode: losslessInteger(input.fingerprint.inode),
-          size: losslessInteger(input.fingerprint.size),
-          mtimeNs: losslessInteger(input.fingerprint.mtimeNs),
-          ctimeNs: losslessInteger(input.fingerprint.ctimeNs),
-          linkCount: input.fingerprint.linkCount,
-        };
         if (
           !observation ||
           observation.state !== 'registering' ||
@@ -1114,7 +881,7 @@ export function createExternalWatchRepository(options: {
           observation.generation !== input.generation ||
           observation.eventId !== input.eventId ||
           observation.mediaLinkId !== input.mediaLinkId ||
-          JSON.stringify(observation.fingerprint) !== JSON.stringify(expected)
+          !sameExternalFile(input.fingerprint, observation.fingerprint)
         )
           throw new Error('External registration conflict');
         const current = db
@@ -1136,21 +903,11 @@ export function createExternalWatchRepository(options: {
         if (!current) throw new Error('External registration conflict');
         input.verifyFile();
         const completedAt = now();
-        const media = db
-          .prepare(
-            `UPDATE media_links SET
-              gonic_song_id=?,availability='available',revision=revision+1,validated_at=?
-             WHERE id=? AND library_id=? AND relative_file_key=?
-               AND (gonic_song_id IS NULL OR gonic_song_id=?)`,
-          )
-          .run(
-            input.songId,
-            completedAt,
-            input.mediaLinkId,
-            input.libraryId,
-            input.relativeFileKey,
-            input.songId,
-          );
+        const registered = links.register({
+          id: input.mediaLinkId,
+          songId: input.songId,
+          at: completedAt,
+        });
         const event = db
           .prepare(
             `UPDATE download_events SET registered_at=?
@@ -1175,7 +932,7 @@ export function createExternalWatchRepository(options: {
             input.eventId,
             input.mediaLinkId,
           );
-        if (media.changes !== 1 || event.changes !== 1 || observationUpdate.changes !== 1)
+        if (!registered || event.changes !== 1 || observationUpdate.changes !== 1)
           throw new Error('External registration conflict');
         return readObservation(input.libraryId, input.relativeFileKey)!;
       });

@@ -62,7 +62,7 @@ describe('global account shell', () => {
     });
     expect(calls[0]?.url).toBe('https://api.example.test/api/v1/account/summary');
     expect(calls[0]?.init?.credentials).toBe('include');
-    expect(calls[0]?.init?.method).toBeUndefined();
+    expect(calls[0]?.init?.method ?? 'GET').toBe('GET');
 
     const malformed = createAccountSummaryClient({
       fetcher: async () =>
@@ -82,7 +82,6 @@ describe('global account shell', () => {
         enabled: boolean;
         fetcher: typeof fetch;
         apiOrigin: string;
-        onUnauthenticated: () => void;
         children: ReactNode;
       }>;
       useAccountSummary: () => {
@@ -119,13 +118,7 @@ describe('global account shell', () => {
       );
     }
     const renderScope = (scope: string) => (
-      <AccountSummaryProvider
-        scope={scope}
-        enabled
-        fetcher={fetcher}
-        apiOrigin=""
-        onUnauthenticated={vi.fn()}
-      >
+      <AccountSummaryProvider scope={scope} enabled fetcher={fetcher} apiOrigin="">
         <Probe />
       </AccountSummaryProvider>
     );
@@ -168,7 +161,6 @@ describe('global account shell', () => {
         enabled: boolean;
         fetcher: typeof fetch;
         apiOrigin: string;
-        onUnauthenticated: () => void;
         children: ReactNode;
       }>;
     };
@@ -196,7 +188,6 @@ describe('global account shell', () => {
         enabled
         fetcher={fetcher}
         apiOrigin=""
-        onUnauthenticated={vi.fn()}
       >
         <AppShell
           onLocale={vi.fn()}
@@ -247,7 +238,6 @@ describe('global account shell', () => {
         enabled: boolean;
         fetcher: typeof fetch;
         apiOrigin: string;
-        onUnauthenticated: () => void;
         children: ReactNode;
       }>;
     };
@@ -262,7 +252,6 @@ describe('global account shell', () => {
           Response.json({ schemaVersion: 1, favoriteSongCount: 0, playlistCount: 9 })
         }
         apiOrigin=""
-        onUnauthenticated={vi.fn()}
       >
         <AppShell
           onLocale={vi.fn()}
@@ -300,7 +289,6 @@ describe('global account shell', () => {
         enabled: boolean;
         fetcher: typeof fetch;
         apiOrigin: string;
-        onUnauthenticated: () => void;
         children: ReactNode;
       }>;
     };
@@ -316,7 +304,6 @@ describe('global account shell', () => {
           enabled={false}
           fetcher={fetch}
           apiOrigin=""
-          onUnauthenticated={vi.fn()}
         >
           <AppShell
             onLocale={vi.fn()}

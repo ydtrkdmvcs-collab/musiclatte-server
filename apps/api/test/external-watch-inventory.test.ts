@@ -295,16 +295,25 @@ describe('external watch inventory', () => {
     const legacy = join(account, 'legacy.mp3');
     writeFileSync(legacy, 'legacy');
     finish(c.inventory);
-    c.repository.observe({
-      libraryId: 'music',
-      relativeFileKey: 'jojo-music/alice/rejected.mp3',
-      accountDirectory: 'alice',
-      identityKey: 'a'.repeat(64),
+    const rejected = join(account, 'rejected.mp3');
+    writeFileSync(rejected, 'rejected');
+    finish(c.inventory);
+    const claim = c.repository.claimObservations({
+      workerId: 'admission',
+      leaseDurationMs: 100,
+      states: ['settling'],
+      limit: 1,
+    })[0]!;
+    c.repository.finishClaim({
+      libraryId: claim.libraryId,
+      relativeFileKey: claim.relativeFileKey,
+      workerId: 'admission',
+      generation: claim.generation,
       state: 'rejected',
-      fingerprint: { device: 1, inode: 1, size: 1, mtimeNs: '1', ctimeNs: '1', linkCount: 1 },
+      failureCode: 'internal_path',
       nextAttemptAt: 0,
     });
-    writeFileSync(join(account, 'rejected.mp3'), 'replacement must stay rejected');
+    writeFileSync(rejected, 'replacement must stay rejected');
 
     now = 10;
     const candidate = join(account, 'candidate.mp3');

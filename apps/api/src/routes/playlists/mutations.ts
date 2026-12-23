@@ -15,8 +15,7 @@ import {
   type PlaylistMutationRequest,
   type PlaylistMutationResponse,
 } from '@musiclatte/contracts';
-import { cookieMutation, requireJSON } from '../../auth/csrf.js';
-import { requiredCredentials } from '../../auth/guards.js';
+import { withSession, type VerifiedSession } from '../../auth/authenticated-request.js';
 import { ApiError, type SessionService } from '../../auth/session-service.js';
 import { createPlaylistMutationService } from '../../collections/playlist-mutations.js';
 
@@ -39,32 +38,6 @@ function validation(request: FastifyRequest): void {
   throw new ApiError(400, 'invalid_request');
 }
 
-async function boundary<T>(
-  request: FastifyRequest,
-  service: SessionService,
-  work: (
-    verified: Awaited<ReturnType<SessionService['verify']>>,
-    signal: AbortSignal,
-  ) => Promise<T>,
-): Promise<T> {
-  const auth = requiredCredentials(request, service);
-  requireJSON(request);
-  if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-  validation(request);
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  request.raw.once('aborted', abort);
-  if (request.raw.destroyed) abort();
-  try {
-    const verified = await service.verify(auth.token, auth.scheme, { signal: controller.signal });
-    const result = await work(verified, controller.signal);
-    service.find(auth.token, auth.scheme);
-    return result;
-  } finally {
-    request.raw.off('aborted', abort);
-  }
-}
-
 function sendResult(
   reply: FastifyReply,
   result: PlaylistMutationResponse | PlaylistDeleteResponse | PlaylistMutationConflictResponse,
@@ -76,6 +49,18 @@ function sendResult(
 
 export function registerPlaylistMutationRoutes(app: FastifyInstance, service: SessionService) {
   const mutations = createPlaylistMutationService(service);
+  const change = <T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    work: (verified: VerifiedSession, signal: AbortSignal) => Promise<T>,
+  ) =>
+    withSession(
+      service,
+      request,
+      reply,
+      { write: true, validate: () => validation(request) },
+      work,
+    );
   app.post<{ Body: PlaylistCreateRequest }>(
     '/api/v1/playlists',
     {
@@ -92,9 +77,7 @@ export function registerPlaylistMutationRoutes(app: FastifyInstance, service: Se
     async (request, reply) =>
       sendResult(
         reply,
-        await boundary(request, service, (verified, signal) =>
-          mutations.create(verified, request.body, signal),
-        ),
+        await change(request, reply, (verified) => mutations.create(verified, request.body)),
         201,
       ),
   );
@@ -115,7 +98,7 @@ export function registerPlaylistMutationRoutes(app: FastifyInstance, service: Se
     async (request, reply) =>
       sendResult(
         reply,
-        await boundary(request, service, (verified, signal) =>
+        await change(request, reply, (verified, signal) =>
           mutations.mutate(verified, request.params.id, request.body, signal),
         ),
         200,
@@ -138,7 +121,7 @@ export function registerPlaylistMutationRoutes(app: FastifyInstance, service: Se
     async (request, reply) =>
       sendResult(
         reply,
-        await boundary(request, service, (verified, signal) =>
+        await change(request, reply, (verified, signal) =>
           mutations.delete(verified, request.params.id, request.body, signal),
         ),
         200,

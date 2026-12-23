@@ -7,7 +7,7 @@ import type {
 } from '@musiclatte/contracts';
 import type { MetadataClient } from '../client';
 import { Action } from '../../design/components/Action';
-import { ApiError } from '../../auth/client';
+import { ApiError, isDenied } from '../../auth/client';
 import { messages, type Locale } from '../../i18n';
 import { newPlaylistOperationId } from '../../playlists/operation-id';
 import { useMetadataFocus } from '../modal-focus';
@@ -22,7 +22,6 @@ type Props = {
   client: MetadataClient;
   csrfToken: string;
   onSubmitted: (job: MetadataJob) => void;
-  onUnauthenticated: () => void;
   onRefresh: () => void;
   onEdit: (snapshot: MetadataSnapshot) => void;
   canEdit?: boolean;
@@ -68,14 +67,7 @@ function RecoveryItem({ item, ...props }: Props & { item: MetadataJob['items'][n
       }
     } catch (reason) {
       if (lifecycle.current.signal.aborted) return;
-      if (reason instanceof ApiError && reason.code === 'unauthenticated')
-        props.onUnauthenticated();
-      else
-        setError(
-          reason instanceof ApiError && reason.code === 'forbidden'
-            ? 'metadata.recoveryDenied'
-            : 'metadata.uncertain',
-        );
+      setError(isDenied(reason) ? 'metadata.recoveryDenied' : 'metadata.uncertain');
     } finally {
       active.current = false;
       if (!lifecycle.current.signal.aborted) setBusy(false);
@@ -164,29 +156,14 @@ function RecoveryDialog({
         }
       } catch (reason) {
         if (controller.signal.aborted) return;
-        if (reason instanceof ApiError && reason.code === 'unauthenticated')
-          props.onUnauthenticated();
-        else
-          setError(
-            reason instanceof ApiError && reason.code === 'forbidden'
-              ? 'metadata.recoveryDenied'
-              : 'metadata.restorePreviewFailed',
-          );
+        setError(isDenied(reason) ? 'metadata.recoveryDenied' : 'metadata.restorePreviewFailed');
       } finally {
         if (!controller.signal.aborted) setBusy(false);
       }
     }
     void prepare();
     return () => controller.abort();
-  }, [
-    mode,
-    attempt,
-    props.client,
-    props.job.id,
-    item.itemId,
-    item.currentTrackId,
-    props.onUnauthenticated,
-  ]);
+  }, [mode, attempt, props.client, props.job.id, item.itemId, item.currentTrackId]);
   async function confirm() {
     if (!review || active.current) return;
     if ('snapshot' in review) {
@@ -215,13 +192,9 @@ function RecoveryDialog({
       }
     } catch (reason) {
       if (lifecycle.current.signal.aborted) return;
-      if (reason instanceof ApiError && reason.code === 'unauthenticated')
-        props.onUnauthenticated();
-      else if (reason instanceof ApiError && ['conflict', 'forbidden'].includes(reason.code)) {
+      if (isDenied(reason) || (reason instanceof ApiError && reason.code === 'conflict')) {
         setReview(undefined);
-        setError(
-          reason.code === 'conflict' ? 'metadata.recoveryConflict' : 'metadata.recoveryDenied',
-        );
+        setError(isDenied(reason) ? 'metadata.recoveryDenied' : 'metadata.recoveryConflict');
       } else {
         setUncertain(true);
         setError('metadata.uncertain');

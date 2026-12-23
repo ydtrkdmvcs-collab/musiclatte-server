@@ -1,5 +1,5 @@
 import { mediaRoutes, type PlaybackPlan, type PlaybackQuality } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson } from '../api/request';
 export function decodePlaybackPlan(
   value: unknown,
   id: string,
@@ -40,27 +40,17 @@ export function decodePlaybackPlan(
     throw new ApiError('internal_error');
   return { ...p };
 }
-export async function fetchPlaybackPlan(
+export function fetchPlaybackPlan(
   fetcher: typeof fetch,
   apiOrigin: string,
   id: string,
   quality: PlaybackQuality,
   signal: AbortSignal,
 ): Promise<PlaybackPlan> {
-  const r = await fetcher(apiOrigin + mediaRoutes.playback(id, quality), {
-    credentials: 'include',
-    cache: 'no-store',
-    redirect: 'error',
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-  });
-  if (!r.ok)
-    throw new ApiError(
-      r.status === 401
-        ? 'unauthenticated'
-        : r.status === 409
-          ? 'playback_plan_changed'
-          : 'upstream_unavailable',
-    );
-  return decodePlaybackPlan(await r.json(), id, quality);
+  return requestJson(
+    fetcher,
+    apiOrigin + mediaRoutes.playback(id, quality),
+    (value) => decodePlaybackPlan(value, id, quality),
+    { signal, statusCodes: { 409: 'playback_plan_changed' } },
+  );
 }

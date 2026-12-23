@@ -26,7 +26,6 @@ export function CurationPage({
   fetcher,
   apiOrigin,
   canStream,
-  onUnauthenticated,
   sections,
 }: {
   base: string;
@@ -34,7 +33,6 @@ export function CurationPage({
   fetcher: typeof fetch;
   apiOrigin: string;
   canStream: boolean;
-  onUnauthenticated: () => void;
   sections: MusicSectionAvailability;
 }) {
   const copy = messages[locale];
@@ -53,8 +51,6 @@ export function CurationPage({
   const request = useRef<AbortController | null>(null);
   const playing = useRef<AbortController | null>(null);
   const loading = useRef(false);
-  const callbacks = useRef({ onUnauthenticated });
-  callbacks.current = { onUnauthenticated };
   const query = useMemo(() => curationQuery(filters), [filters]);
   async function load(more = false) {
     if (more && (loading.current || !state.data?.nextCursor)) return;
@@ -79,7 +75,6 @@ export function CurationPage({
     } catch (cause) {
       if (controller.signal.aborted) return;
       const code = errorCode(cause);
-      if (code === 'unauthenticated') callbacks.current.onUnauthenticated();
       setState((previous) => ({
         ...previous,
         loading: false,
@@ -126,8 +121,7 @@ export function CurationPage({
     } catch (cause) {
       if (controller.signal.aborted) return;
       const code = errorCode(cause);
-      if (code === 'unauthenticated') onUnauthenticated();
-      else setPlayError(code);
+      setPlayError(code);
     }
   }
   return (

@@ -133,6 +133,7 @@ export async function createTestContext() {
       engines: enginesFor(),
       workerStatesFor,
       workerStates: workerStatesFor(),
+      clock: () => now,
       setNow: (value: number) => {
         now = value;
       },

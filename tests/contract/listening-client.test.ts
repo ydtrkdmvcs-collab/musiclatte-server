@@ -18,7 +18,6 @@ it('should retry the identical qualified payload and stop on an uncertain receip
     },
     apiOrigin: '',
     csrfToken: 'fixture',
-    onUnauthenticated: () => {},
   });
   const event = {
     eventId: 'a'.repeat(22),
@@ -46,7 +45,6 @@ it('should bound retries and discard pending requests on disposal', async () => 
     fetcher,
     apiOrigin: '',
     csrfToken: 'fixture',
-    onUnauthenticated: () => {},
   });
   const event = {
     eventId: 'a'.repeat(22),
@@ -73,7 +71,6 @@ it('should cap pending memory at fifty and reject events older than a day', asyn
     fetcher,
     apiOrigin: '',
     csrfToken: 'fixture',
-    onUnauthenticated: () => {},
   });
   const event = {
     eventId: 'a'.repeat(22),

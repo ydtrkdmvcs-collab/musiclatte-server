@@ -1,12 +1,14 @@
-import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createImportProcessFixture } from '../../../tests/support/import-process-fixture.js';
+import { fingerprintOf, observeScan } from '../../../tests/support/external-watch-harness.js';
 import { createTestContext } from '../../../tests/support/session-storage-harness.js';
 import { createExternalWatchRepository } from '../src/storage/external-watch-repository.js';
 
 let ctx: Awaited<ReturnType<typeof createTestContext>> | undefined;
 let now = 0;
+const account = { libraryId: 'music', accountDirectory: 'alice', identityKey: 'a'.repeat(64) };
 
 afterEach(() => {
   ctx?.cleanup();
@@ -16,6 +18,7 @@ afterEach(() => {
 async function makeSUT(
   content: unknown = { valid: true, sourceId: '' },
   checkpoint?: (stage: string, path: string) => void,
+  name = 'new.mp3',
 ) {
   const module = await import('../src/imports/external-watch-service.js').catch(() => ({}));
   expect(module).toHaveProperty('createExternalWatchService');
@@ -24,7 +27,7 @@ async function makeSUT(
   const musicRootPath = join(ctx.root, 'music');
   mkdirSync(musicRootPath, { recursive: true });
   const musicRoot = realpathSync(musicRootPath);
-  const key = 'jojo-music/alice/new.mp3';
+  const key = `jojo-music/alice/${name}`;
   const file = join(musicRoot, key);
   mkdirSync(join(musicRoot, 'jojo-music', 'alice'), { recursive: true });
   writeFileSync(file, JSON.stringify(content));
@@ -41,23 +44,7 @@ async function makeSUT(
       },
     ],
   });
-  const stat = lstatSync(file, { bigint: true });
-  repository.observe({
-    libraryId: 'music',
-    relativeFileKey: key,
-    accountDirectory: 'alice',
-    identityKey: 'a'.repeat(64),
-    state: 'settling',
-    fingerprint: {
-      device: stat.dev,
-      inode: stat.ino,
-      size: stat.size,
-      mtimeNs: stat.mtimeNs,
-      ctimeNs: stat.ctimeNs,
-      linkCount: Number(stat.nlink),
-    },
-    nextAttemptAt: now,
-  });
+  observeScan(repository, account, [{ relativeFileKey: key, fingerprint: fingerprintOf(file) }]);
   const fixture = createImportProcessFixture(ctx.root);
   const service = module.createExternalWatchService({
     database: ctx.db,
@@ -75,26 +62,31 @@ async function makeSUT(
 }
 
 function observeAgain(c: Awaited<ReturnType<typeof makeSUT>> & {}) {
-  const stat = lstatSync(c.file, { bigint: true });
-  return c.repository.discover({
-    libraryId: 'music',
-    relativeFileKey: c.key,
-    accountDirectory: 'alice',
-    identityKey: 'a'.repeat(64),
-    baseline: false,
-    seenAt: now,
-    fingerprint: {
-      device: stat.dev,
-      inode: stat.ino,
-      size: stat.size,
-      mtimeNs: stat.mtimeNs,
-      ctimeNs: stat.ctimeNs,
-      linkCount: Number(stat.nlink),
-    },
-  });
+  observeScan(c.repository, account, [
+    { relativeFileKey: c.key, fingerprint: fingerprintOf(c.file) },
+  ]);
 }
 
 describe('external watch admission', () => {
+  /** A name the library cannot address never becomes valid, so waiting for it is pointless. */
+  it.each(['a: b.mp3', ' leading space.mp3'])(
+    'should reject the unsupported name %j once and never claim it again',
+    async (name) => {
+      now = 0;
+      const c = await makeSUT(undefined, undefined, name);
+      if (!c) return;
+      expect(await c.service.runOnce()).toBe('rejected');
+      expect(c.repository.getObservation('music', c.key)).toMatchObject({
+        state: 'rejected',
+        failureCode: 'unsupported_path',
+        leaseOwner: null,
+      });
+      now = 60_000;
+      observeAgain(c);
+      expect(await c.service.runOnce()).toBe('idle');
+    },
+  );
+
   /** The opened file supplies the second observation without another inventory write. */
   it('should require ten seconds and a matching opened file before one atomic external event', async () => {
     now = 100;

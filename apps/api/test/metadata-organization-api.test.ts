@@ -32,11 +32,13 @@ async function setup({
   actorAccountDirectory = 'account',
   actorLegacyDirectories = [] as string[],
   alreadyManaged = false,
+  timeoutMs,
 }: {
   sourceAccountDirectory?: string;
   actorAccountDirectory?: string;
   actorLegacyDirectories?: string[];
   alreadyManaged?: boolean;
+  timeoutMs?: number;
 } = {}) {
   const c = await createRecentContext();
   const fixtureRoot = alreadyManaged
@@ -132,7 +134,7 @@ async function setup({
     },
   };
   const options = { ...c.options, metadata, automation };
-  const app = createApp(options);
+  const app = createApp(timeoutMs ? { ...options, timeoutMs } : options);
   const login = await c.login();
   const created = await app.inject({
     method: 'POST',
@@ -1001,6 +1003,84 @@ describe('metadata organization PAT API', () => {
     expect(s.c.state.favoriteSongIdsByUsername.get(password.username)).toEqual([displacedTrackId]);
   });
 
+  /** Gonic keeps a path's ID, so replacing that path twice records two moves to the same track. */
+  it('restores references of a target that was replaced more than once', async () => {
+    const s = await setup();
+    const managedTrackId = 'tr-managed';
+    const db = s.c.storage.db.connection;
+    const managedRoot = join(s.c.musicRoot, 'imports', 'account', 'Managed');
+    mkdirSync(managedRoot, { recursive: true });
+    await createMetadataFixture({ root: managedRoot, ...helper, version: 4 });
+    const links = ['first', 'second', 'third'].map((name) => `managed-${name}`);
+    for (const [index, id] of links.entries()) {
+      const live = index === links.length - 1;
+      db.prepare(
+        "INSERT INTO media_links(id,library_id,relative_file_key,gonic_song_id,revision,availability,created_at,validated_at) VALUES(?,'music',?,?,1,?,?,?)",
+      ).run(
+        id,
+        live ? 'imports/account/Managed/source.mp3' : `.musiclatte-retired/${id}.mp3`,
+        live ? managedTrackId : null,
+        live ? 'available' : 'unavailable',
+        recentNow,
+        recentNow,
+      );
+    }
+    for (const [index, displaced] of links.slice(0, -1).entries()) {
+      const digit = (offset: number) => String(index * 3 + offset).repeat(64);
+      db.prepare(
+        "INSERT INTO organization_jobs(id,identity_key,library_id,operation_id_hash,request_hash,actor_token_id,policy_revision,policy_version,metadata_job_id,metadata_revision,source_evidence_json,created_at) VALUES(?,?,'music',?,?,?,1,'id3-managed-v1','completed-metadata','revision','[]',?)",
+      ).run(`repeat-job-${index}`, digit(1), digit(2), digit(3), s.accessTokenId, recentNow);
+      db.prepare(
+        "INSERT INTO organization_items(id,job_id,media_link_id,source_key,target_key,old_track_id,new_track_id,file_identity,audio_identity,stage,stage_changed_at) VALUES(?,?,?,?,'imports/account/Managed/source.mp3',?,?,?,?,'succeeded',?)",
+      ).run(
+        `repeat-item-${index}`,
+        `repeat-job-${index}`,
+        links[index + 1]!,
+        `imports/account/Legacy/repeat-${index}.mp3`,
+        `tr-repeat-${index}`,
+        managedTrackId,
+        'a'.repeat(64),
+        'b'.repeat(64),
+        recentNow + index,
+      );
+      db.prepare(
+        'INSERT INTO organization_target_replacements(item_id,displaced_media_link_id,displaced_track_id,operation_id_hash,request_hash,backup_receipt_digest,reference_snapshot_digests_json,created_at) VALUES(?,?,?,?,?,?,?,?)',
+      ).run(
+        `repeat-item-${index}`,
+        displaced,
+        managedTrackId,
+        digit(1),
+        digit(2),
+        digit(3),
+        JSON.stringify(['f'.repeat(64)]),
+        recentNow + index,
+      );
+    }
+    s.c.songs.push({
+      id: managedTrackId,
+      title: 'Original synthetic',
+      artist: 'Original artist',
+      album: 'Original album',
+      isDir: false,
+      path: 'imports/account/Managed/source.mp3',
+    });
+    s.c.state.favoriteSongIdsByUsername.set(password.username, []);
+
+    const restored = await s.app.inject({
+      method: 'POST',
+      url: '/api/v1/metadata-organization/reference-restores',
+      headers: s.headers,
+      payload: {
+        trackId: managedTrackId,
+        newTrackId: managedTrackId,
+        starred: true,
+        playlists: [],
+      },
+    });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(s.c.state.favoriteSongIdsByUsername.get(password.username)).toEqual([managedTrackId]);
+  });
+
   /** A frozen predecessor may reach a successor whose live binding was safely replaced later. */
   it('restores references through succeeded track and media-link replacement lineage', async () => {
     const s = await setup();
@@ -1448,7 +1528,8 @@ describe('metadata organization PAT API', () => {
 
   /** Closing a client request aborts a stalled collection read. */
   it('should propagate selection disconnect cancellation', async () => {
-    const s = await setup();
+    // Longer than the poll, so only the disconnect can close the upstream request.
+    const s = await setup({ timeoutMs: 5000 });
     const address = await s.app.listen({ port: 0, host: '127.0.0.1' });
     s.c.state.collectionStall = true;
     const controller = new AbortController();

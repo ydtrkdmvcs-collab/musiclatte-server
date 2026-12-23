@@ -1,5 +1,5 @@
-import { apiErrorCodes, type MusicEntry } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import type { MusicEntry } from '@musiclatte/contracts';
+import { ApiError, requestJson } from '../api/request';
 export interface ListeningRow {
   key: string;
   songId: string;
@@ -51,26 +51,12 @@ export function createListeningReader(fetcher: typeof fetch, apiOrigin: string) 
       cursor?: string,
     ): Promise<ListeningPage> {
       const query = new URLSearchParams({ ...range, ...(cursor ? { cursor } : {}) });
-      let response;
-      try {
-        response = await fetcher(
-          `${apiOrigin}/api/v1/listening/${kind === 'history' ? 'history' : 'top-songs'}?${query}`,
-          {
-            credentials: 'include',
-            cache: 'no-store',
-            redirect: 'error',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-            headers: { Accept: 'application/json' },
-          },
-        );
-      } catch {
-        throw new ApiError('upstream_unavailable');
-      }
-      const data = record(await response.json());
-      if (!response.ok) {
-        const code = record(data.error).code;
-        throw new ApiError(apiErrorCodes.find((item) => item === code) ?? 'upstream_unavailable');
-      }
+      const data = await requestJson(
+        fetcher,
+        `${apiOrigin}/api/v1/listening/${kind === 'history' ? 'history' : 'top-songs'}?${query}`,
+        record,
+        { signal },
+      );
       if (
         data.schemaVersion !== 1 ||
         data.source !== 'web' ||

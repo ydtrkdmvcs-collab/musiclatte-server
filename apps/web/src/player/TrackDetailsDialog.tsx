@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { MusicEntry } from '@musiclatte/contracts';
-import { errorCode } from '../auth/client';
 import { Artwork } from '../design/components/Artwork';
 import { messages, type Locale } from '../i18n';
 import { useMetadataSync } from '../metadata/MetadataSyncProvider';
@@ -15,14 +14,12 @@ export function TrackDetailsDialog({
   coverUrl,
   locale,
   onClose,
-  onUnauthenticated,
 }: {
   current: MusicEntry;
   client: ReturnType<typeof createMusicClient>;
   coverUrl: (id: string) => string;
   locale: Locale;
   onClose: () => void;
-  onUnauthenticated: () => void;
 }) {
   const copy = messages[locale];
   const dialog = useRef<HTMLDialogElement>(null);
@@ -52,13 +49,12 @@ export function TrackDetailsDialog({
       .then((song) => {
         if (!controller.signal.aborted) setResult({ key: requestKey, song });
       })
-      .catch((error) => {
+      .catch(() => {
         if (controller.signal.aborted) return;
-        if (errorCode(error) === 'unauthenticated') onUnauthenticated();
-        else setResult({ key: requestKey, failed: true });
+        setResult({ key: requestKey, failed: true });
       });
     return () => controller.abort();
-  }, [client, current.id, requestKey, attempt, onUnauthenticated]);
+  }, [client, current.id, requestKey, attempt]);
   const resolved = result?.key === requestKey ? result : null;
   const song = resolved?.song ?? current;
   const fields: [string, string][] = [];

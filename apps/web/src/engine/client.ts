@@ -1,10 +1,9 @@
 import {
-  apiErrorCodes,
   enginePublicStatuses,
   type EngineActionRequest,
   type EngineStatusResponse,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson } from '../api/request';
 export function decodeEngineStatus(value: unknown): EngineStatusResponse {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new ApiError('internal_error');
@@ -59,60 +58,22 @@ export function createEngineClient({
   fetcher = fetch,
   apiOrigin = '',
 }: { fetcher?: typeof fetch; apiOrigin?: string } = {}) {
-  async function request(
-    signal: AbortSignal,
-    mutation?: { action: EngineActionRequest['action']; csrfToken: string },
-  ) {
-    let response: Response;
-    try {
-      response = await fetcher(`${apiOrigin}/api/v1/engine`, {
-        method: mutation ? 'POST' : 'GET',
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-        headers: {
-          Accept: 'application/json',
-          ...(mutation
-            ? {
-                'Content-Type': 'application/json',
-                'X-Musiclatte-Client': 'web',
-                'X-CSRF-Token': mutation.csrfToken,
-              }
-            : {}),
-        },
-        ...(mutation ? { body: JSON.stringify({ action: mutation.action }) } : {}),
-      });
-    } catch {
-      throw new ApiError('upstream_unavailable');
-    }
-    if (!response.ok) {
-      let code =
-        response.status === 401
-          ? 'unauthenticated'
-          : response.status === 403
-            ? 'forbidden'
-            : response.status === 409
-              ? 'conflict'
-              : 'upstream_unavailable';
-      if (![401, 403, 409].includes(response.status)) {
-        const value = await response.json().catch(() => null);
-        code = apiErrorCodes.find((code) => code === value?.error?.code) ?? code;
-      }
-      throw new ApiError(apiErrorCodes.find((candidate) => candidate === code)!);
-    }
-    if (response.status !== (mutation ? 202 : 200)) throw new ApiError('internal_error');
-    return decodeEngineStatus(
-      await response.json().catch(() => {
-        throw new ApiError('internal_error');
-      }),
-    );
-  }
+  const url = `${apiOrigin}/api/v1/engine`;
+  const statusCodes = { 409: 'conflict' } as const;
   return {
-    read: (signal: AbortSignal) => request(signal),
+    read: (signal: AbortSignal) =>
+      requestJson(fetcher, url, decodeEngineStatus, { signal, expectedStatus: 200, statusCodes }),
     action: (
       action: EngineActionRequest['action'],
-      options: { csrfToken: string; signal: AbortSignal },
-    ) => request(options.signal, { action, csrfToken: options.csrfToken }),
+      { csrfToken, signal }: { csrfToken: string; signal: AbortSignal },
+    ) =>
+      requestJson(fetcher, url, decodeEngineStatus, {
+        method: 'POST',
+        body: { action },
+        csrfToken,
+        signal,
+        expectedStatus: 202,
+        statusCodes,
+      }),
   };
 }

@@ -1,12 +1,12 @@
 import {
-  apiErrorCodes,
   recentInstantSchema,
   type MusicEntry,
   type RecentDownloadItem,
   type RecentDownloadQuery,
   type RecentDownloadResponse,
 } from '@musiclatte/contracts';
-import { ApiError } from '../auth/client';
+import { ApiError, requestJson } from '../api/request';
+import { hasOnlyEntryFields, isMusicEntry } from '../music/entry';
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -28,32 +28,7 @@ function instant(value: unknown): value is string {
   );
 }
 function song(value: unknown): value is MusicEntry {
-  const strings = [
-    'parent',
-    'albumId',
-    'artistId',
-    'coverArt',
-    'album',
-    'artist',
-    'genre',
-    'contentType',
-    'suffix',
-    'starred',
-  ];
-  const numbers = ['duration', 'bitRate', 'size', 'track', 'year'];
-  return (
-    record(value) &&
-    keys(value, ['id', 'title', 'isDir'], [...strings, ...numbers]) &&
-    text(value.id, 2048) &&
-    typeof value.title === 'string' &&
-    value.isDir === false &&
-    strings.every((key) => !(key in value) || typeof value[key] === 'string') &&
-    numbers.every(
-      (key) =>
-        !(key in value) ||
-        (typeof value[key] === 'number' && Number.isFinite(value[key]) && value[key] >= 0),
-    )
-  );
+  return isMusicEntry(value) && !value.isDir && text(value.id, 2048) && hasOnlyEntryFields(value);
 }
 function item(value: unknown): value is RecentDownloadItem {
   if (
@@ -112,35 +87,12 @@ export function createRecentClient({
       const params = new URLSearchParams();
       for (const key of ['from', 'to', 'cursor', 'limit'] as const)
         if (query[key] !== undefined) params.set(key, query[key]);
-      let response: Response;
-      try {
-        response = await fetcher(
-          `${apiOrigin}/api/v1/recent-downloads${params.size ? `?${params}` : ''}`,
-          {
-            credentials: 'include',
-            cache: 'no-store',
-            redirect: 'error',
-            headers: { Accept: 'application/json' },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-          },
-        );
-      } catch {
-        throw new ApiError('upstream_unavailable');
-      }
-      if (response.status === 401) throw new ApiError('unauthenticated');
-      if (response.status === 403) throw new ApiError('forbidden');
-      let value: unknown;
-      try {
-        value = await response.json();
-      } catch {
-        throw new ApiError(response.ok ? 'internal_error' : 'upstream_unavailable');
-      }
-      if (!response.ok) {
-        const candidate = record(value) && record(value.error) ? value.error.code : undefined;
-        const code = apiErrorCodes.find((code) => code === candidate);
-        throw new ApiError(code ?? 'upstream_unavailable');
-      }
-      return decodeRecent(value);
+      return requestJson(
+        fetcher,
+        `${apiOrigin}/api/v1/recent-downloads${params.size ? `?${params}` : ''}`,
+        decodeRecent,
+        { signal },
+      );
     },
   };
 }

@@ -1,60 +1,61 @@
 import type { ScanSettingsRequest } from '@musiclatte/contracts';
 import { createScanScheduler } from '../scan/scheduler.js';
-import type { FastifyRequest, FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, type SessionService } from '../auth/session-service.js';
-import { requiredCredentials } from '../auth/guards.js';
-import { cookieMutation, requireJSON } from '../auth/csrf.js';
+import { withSession, type VerifiedSession } from '../auth/authenticated-request.js';
+function requireScanner(service: SessionService, { identity }: VerifiedSession): void {
+  if (!service.options.allowScan || identity.adminRole !== true)
+    throw new ApiError(403, 'forbidden');
+}
 export function registerScanRoute(app: FastifyInstance, service: SessionService) {
   registerSchedule(app, service);
   app.post(
     '/api/v1/scan',
     { schema: { body: { type: 'object', properties: {}, additionalProperties: false } } },
-    async (request) => {
-      const auth = requiredCredentials(request, service);
-      requireJSON(request);
-      if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-      const { session, identity, upstream } = await service.verify(auth.token, auth.scheme);
-      if (!service.options.allowScan || identity.adminRole !== true)
-        throw new ApiError(403, 'forbidden');
-      try {
-        await upstream.startScan();
-        return { schemaVersion: 1, accepted: true };
-      } catch (error) {
-        return service.rejectUpstream(error, session.raw);
-      }
-    },
+    async (request, reply) =>
+      withSession(service, request, reply, { write: true }, async (verified) => {
+        requireScanner(service, verified);
+        try {
+          await verified.upstream.startScan();
+          return { schemaVersion: 1, accepted: true };
+        } catch (error) {
+          return service.rejectUpstream(error, verified.session.raw);
+        }
+      }),
   );
 }
 
 /** Global schedule settings require the same freshly verified scan permission as manual scans. */
 function registerSchedule(app: FastifyInstance, service: SessionService) {
   const scheduler = service.options.scan ? createScanScheduler(service.options.scan) : undefined;
-  const authorize = async (request: FastifyRequest, mutation = false) => {
+  const asScanner = async <T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    write: boolean,
+    work: (verified: VerifiedSession, signal: AbortSignal) => Promise<T> | T,
+  ) => {
     if (request.url.includes('?')) throw new ApiError(400, 'invalid_request');
-    const auth = requiredCredentials(request, service);
-    if (mutation) {
-      requireJSON(request);
-      if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-    }
-    const verified = await service.verify(auth.token, auth.scheme);
-    if (!service.options.allowScan || verified.identity.adminRole !== true)
-      throw new ApiError(403, 'forbidden');
-    return verified;
+    return withSession(service, request, reply, { write }, (verified, signal) => {
+      requireScanner(service, verified);
+      return work(verified, signal);
+    });
   };
-  app.get('/api/v1/scan', async (request) => {
-    const verified = await authorize(request);
-    try {
-      const status = await verified.upstream.getScanStatus();
-      return { schemaVersion: 1, ...status };
-    } catch (error) {
-      return service.rejectUpstream(error, verified.session.raw);
-    }
-  });
-  app.get('/api/v1/scan/schedule', async (request) => {
-    await authorize(request);
+  const settings = () => {
     if (!scheduler) throw new ApiError(503, 'upstream_unavailable');
-    return scheduler.read();
-  });
+    return scheduler;
+  };
+  app.get('/api/v1/scan', (request, reply) =>
+    asScanner(request, reply, false, async (verified, signal) => {
+      try {
+        return { schemaVersion: 1, ...(await verified.upstream.getScanStatus({ signal })) };
+      } catch (error) {
+        return service.rejectUpstream(error, verified.session.raw);
+      }
+    }),
+  );
+  app.get('/api/v1/scan/schedule', (request, reply) =>
+    asScanner(request, reply, false, () => settings().read()),
+  );
   app.put<{ Body: ScanSettingsRequest }>(
     '/api/v1/scan/schedule',
     {
@@ -70,11 +71,10 @@ function registerSchedule(app: FastifyInstance, service: SessionService) {
         },
       },
     },
-    async (request) => {
-      const verified = await authorize(request, true);
-      if (!scheduler) throw new ApiError(503, 'upstream_unavailable');
-      return scheduler.update(request.body, verified.session.proof);
-    },
+    (request, reply) =>
+      asScanner(request, reply, true, (verified) =>
+        settings().update(request.body, verified.session.proof),
+      ),
   );
   if (scheduler) {
     let timer: ReturnType<typeof setInterval> | undefined;

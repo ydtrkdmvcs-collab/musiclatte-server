@@ -5,7 +5,7 @@ import type {
   EngineStatusResponse,
 } from '@musiclatte/contracts';
 import { createEngineClient } from '../../engine/client';
-import { errorCode } from '../../auth/client';
+import { errorCode, isDenied } from '../../auth/client';
 import { Action } from '../../design/components/Action';
 import { StatusSurface } from '../../design/components/StatusSurface';
 import { messages, type Locale } from '../../i18n';
@@ -23,7 +23,6 @@ export function EngineStatusPanel({
   csrfToken,
   unavailable,
   onRetryCapabilities,
-  onUnauthenticated,
 }: {
   locale: Locale;
   fetcher: typeof fetch;
@@ -31,7 +30,6 @@ export function EngineStatusPanel({
   csrfToken: string;
   unavailable: boolean;
   onRetryCapabilities: () => void;
-  onUnauthenticated: () => void;
 }) {
   const client = useMemo(() => createEngineClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const [value, setValue] = useState<EngineStatusResponse | null>(null);
@@ -47,17 +45,14 @@ export function EngineStatusPanel({
   const trigger = useRef<HTMLButtonElement | null>(null);
   const readGeneration = useRef(0);
   const latest = useRef(value);
-  const callbacks = useRef({ onRetryCapabilities, onUnauthenticated });
-  callbacks.current = { onRetryCapabilities, onUnauthenticated };
+  const callbacks = useRef({ onRetryCapabilities });
+  callbacks.current = { onRetryCapabilities };
   const copy = messages[locale];
   function fail(reason: unknown) {
     readBlocked.current = true;
     const code = errorCode(reason);
-    if (code === 'unauthenticated') callbacks.current.onUnauthenticated();
-    else {
-      setError(code);
-      if (code === 'forbidden' || code === 'csrf_rejected') callbacks.current.onRetryCapabilities();
-    }
+    setError(code);
+    if (isDenied(reason)) callbacks.current.onRetryCapabilities();
   }
   async function read(controller: AbortController, explicit = false) {
     if (locked.current || (readBlocked.current && !explicit)) return;

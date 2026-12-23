@@ -122,7 +122,7 @@ describe('engine UI wire contract', () => {
       });
       await expect(
         client.action('restore_previous', { csrfToken: '', signal: new AbortController().signal }),
-      ).rejects.toMatchObject({ code: 'forbidden' });
+      ).rejects.toMatchObject({ code: 'csrf_rejected' });
       c.state.adminRole = false;
       await expect(client.read(new AbortController().signal)).rejects.toMatchObject({
         code: 'forbidden',

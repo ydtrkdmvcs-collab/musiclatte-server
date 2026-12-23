@@ -198,12 +198,7 @@ it('should render unique history songs with their latest time and visible queue 
     play: vi.fn(async () => {}),
   });
   render(
-    <PlayerProvider
-      fetcher={fetcher}
-      apiOrigin=""
-      audioFactory={() => audio}
-      onUnauthenticated={() => {}}
-    >
+    <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
       <QueueProbe />
       <ListeningHistoryPage
         kind="history"
@@ -211,7 +206,6 @@ it('should render unique history songs with their latest time and visible queue 
         base="/"
         fetcher={fetcher}
         apiOrigin=""
-        onUnauthenticated={() => {}}
         canStream
         sections={{ listening: true, mixes: true, curation: true, recent: true, favorites: true }}
       />
@@ -312,12 +306,7 @@ it('should render top songs with authoritative context and shared row actions', 
     play: vi.fn(async () => {}),
   });
   render(
-    <PlayerProvider
-      fetcher={fetcher}
-      apiOrigin=""
-      audioFactory={() => audio}
-      onUnauthenticated={() => {}}
-    >
+    <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
       <QueueProbe />
       <ListeningHistoryPage
         kind="top"
@@ -325,7 +314,6 @@ it('should render top songs with authoritative context and shared row actions', 
         base="/"
         fetcher={fetcher}
         apiOrigin=""
-        onUnauthenticated={() => {}}
         canStream
         sections={{ listening: true, mixes: true, curation: true, recent: true, favorites: true }}
       />
@@ -410,19 +398,13 @@ it('should replace missing event rows with one visible-empty status and keep loa
     play: vi.fn(async () => {}),
   });
   render(
-    <PlayerProvider
-      fetcher={fetcher}
-      apiOrigin=""
-      audioFactory={() => audio}
-      onUnauthenticated={() => {}}
-    >
+    <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
       <ListeningHistoryPage
         kind="history"
         locale="en"
         base="/"
         fetcher={fetcher}
         apiOrigin=""
-        onUnauthenticated={() => {}}
         canStream
         sections={{ listening: true, mixes: true, curation: true, recent: true, favorites: true }}
       />

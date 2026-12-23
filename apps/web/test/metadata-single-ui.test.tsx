@@ -64,7 +64,6 @@ describe('single metadata editor', () => {
         canLyrics
         onSubmitted={vi.fn()}
         onClose={onClose}
-        onUnauthenticated={vi.fn()}
       />,
     );
     expect(screen.getByLabelText('Artist 1')).toHaveProperty('value', 'Artist one');
@@ -129,7 +128,6 @@ describe('single metadata editor', () => {
         canLyrics
         onSubmitted={onSubmitted}
         onClose={vi.fn()}
-        onUnauthenticated={vi.fn()}
       />,
     );
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'New title' } });
@@ -160,7 +158,6 @@ describe('single metadata editor', () => {
         canLyrics
         onSubmitted={vi.fn()}
         onClose={vi.fn()}
-        onUnauthenticated={vi.fn()}
       />,
     );
     fireEvent.change(screen.getByLabelText('Year'), { target: { value: '20' } });
@@ -210,7 +207,6 @@ it('should lazily read per-song editability and not expose an enabled edit butto
       fetcher={fetcher}
       apiOrigin=""
       csrfToken="synthetic-csrf"
-      onUnauthenticated={vi.fn()}
     >
       <MetadataUIProvider
         locale="en"
@@ -220,7 +216,6 @@ it('should lazily read per-song editability and not expose an enabled edit butto
         canEdit
         canLyrics
         canHistory
-        onUnauthenticated={vi.fn()}
       >
         <MetadataAction song={{ id: 'song', title: 'Original title', isDir: false }} />
       </MetadataUIProvider>
@@ -286,7 +281,6 @@ it('should name and mark the organization state before opening edit details', as
       fetcher={fetcher}
       apiOrigin=""
       csrfToken="synthetic-csrf"
-      onUnauthenticated={vi.fn()}
     >
       <MetadataUIProvider
         locale="en"
@@ -296,7 +290,6 @@ it('should name and mark the organization state before opening edit details', as
         canEdit
         canLyrics
         canHistory
-        onUnauthenticated={vi.fn()}
       >
         {fixtures.map(([, , title]) => (
           <MetadataAction key={title} song={{ id: title, title, isDir: false }} />
@@ -342,7 +335,6 @@ it('should keep organization transport errors recoverable without hiding metadat
       fetcher={fetcher}
       apiOrigin=""
       csrfToken="synthetic-csrf"
-      onUnauthenticated={vi.fn()}
     >
       <MetadataUIProvider
         locale="en"
@@ -352,7 +344,6 @@ it('should keep organization transport errors recoverable without hiding metadat
         canEdit
         canLyrics
         canHistory
-        onUnauthenticated={vi.fn()}
       >
         <MetadataAction song={{ id: 'song', title: 'Original title', isDir: false }} />
       </MetadataUIProvider>
@@ -441,7 +432,6 @@ it('should reuse the exact accepted intent after a disconnected save', async () 
       canLyrics
       onSubmitted={vi.fn()}
       onClose={vi.fn()}
-      onUnauthenticated={vi.fn()}
     />,
   );
   fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'An intended change' } });
@@ -486,7 +476,6 @@ it('should clear only the selected existing lyrics entry', async () => {
       canLyrics
       onSubmitted={vi.fn()}
       onClose={vi.fn()}
-      onUnauthenticated={vi.fn()}
     />,
   );
   fireEvent.change(screen.getByLabelText('Lyrics entry'), { target: { value: '1' } });
@@ -522,7 +511,6 @@ it('should return focus to the page heading when the triggering row is removed',
       canLyrics
       onSubmitted={vi.fn()}
       onClose={vi.fn()}
-      onUnauthenticated={vi.fn()}
     />,
   );
   host.rerender(
@@ -609,7 +597,6 @@ it('should restore the original absent value when undoing a field edit', async (
       canLyrics
       onSubmitted={vi.fn()}
       onClose={vi.fn()}
-      onUnauthenticated={vi.fn()}
     />,
   );
   const year = screen.getByLabelText('Year');
@@ -664,7 +651,6 @@ it('should reject unselected cover replacement and revoke its preview on close',
       canLyrics
       onSubmitted={vi.fn()}
       onClose={vi.fn()}
-      onUnauthenticated={vi.fn()}
     />,
   );
   fireEvent.change(screen.getByLabelText('New JPEG or PNG image'), {
@@ -712,7 +698,6 @@ it('should dismiss row options on outside activation and Escape while preserving
       }}
       apiOrigin=""
       csrfToken="synthetic-csrf"
-      onUnauthenticated={vi.fn()}
     >
       <MetadataUIProvider
         locale="en"
@@ -722,7 +707,6 @@ it('should dismiss row options on outside activation and Escape while preserving
         canEdit
         canLyrics
         canHistory
-        onUnauthenticated={vi.fn()}
       >
         <MetadataAction song={{ id: 'song', title: 'Original title', isDir: false }} />
         <button onClick={select}>Select songs</button>

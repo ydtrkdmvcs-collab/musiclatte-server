@@ -34,14 +34,12 @@ export function AccountSummaryProvider({
   enabled,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
   children,
 }: {
   scope: string;
   enabled: boolean;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
   children: ReactNode;
 }) {
   const client = useMemo(
@@ -52,8 +50,6 @@ export function AccountSummaryProvider({
   const [state, setState] = useState<AccountSummaryState>({ status: enabled ? 'loading' : 'idle' });
   const stateScope = useRef(scope);
   const generation = useRef(0);
-  const unauthenticated = useRef(onUnauthenticated);
-  unauthenticated.current = onUnauthenticated;
 
   const refresh = useCallback(() => setAttempt((value) => value + 1), []);
 
@@ -78,13 +74,11 @@ export function AccountSummaryProvider({
       (error) => {
         if (controller.signal.aborted || generation.current !== requestGeneration) return;
         const code = error instanceof ApiError ? error.code : 'upstream_unavailable';
-        if (code === 'unauthenticated') unauthenticated.current();
-        else
-          setState((previous) => ({
-            status: 'error',
-            error: code,
-            ...(previous.summary ? { summary: previous.summary } : {}),
-          }));
+        setState((previous) => ({
+          status: 'error',
+          error: code,
+          ...(previous.summary ? { summary: previous.summary } : {}),
+        }));
       },
     );
     return () => controller.abort();

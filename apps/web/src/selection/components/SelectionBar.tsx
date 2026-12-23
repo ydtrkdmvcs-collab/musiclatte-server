@@ -3,7 +3,6 @@ import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
 import { BulkMetadataEditor } from '../../metadata/components/BulkMetadataEditor';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlaylistDetail, PlaylistSummary } from '@musiclatte/contracts';
-import { ApiError } from '../../auth/client';
 import { Action } from '../../design/components/Action';
 import { formatCount, messages, type Locale } from '../../i18n';
 import { createPlaylistClient } from '../../playlists/client';
@@ -24,7 +23,6 @@ export function SelectionBar({
   apiOrigin,
   csrfToken,
   canWrite,
-  onUnauthenticated,
   onPlaylistUpdated,
 }: {
   locale: Locale;
@@ -34,7 +32,6 @@ export function SelectionBar({
   apiOrigin: string;
   csrfToken: string;
   canWrite: boolean;
-  onUnauthenticated: () => void;
   onPlaylistUpdated?: (playlist: PlaylistDetail) => void;
 }) {
   const { state, dispatch } = useSelection();
@@ -110,7 +107,6 @@ export function SelectionBar({
             closeBulk();
             ui.accept(job);
           }}
-          onUnauthenticated={onUnauthenticated}
         />
       )}
       {picker && (
@@ -119,7 +115,6 @@ export function SelectionBar({
           fetcher={fetcher}
           apiOrigin={apiOrigin}
           csrfToken={csrfToken}
-          onUnauthenticated={onUnauthenticated}
           onDismiss={() => setPicker(false)}
           {...(onPlaylistUpdated ? { onPlaylistUpdated } : {})}
         />
@@ -133,7 +128,6 @@ function PlaylistPicker({
   fetcher,
   apiOrigin,
   csrfToken,
-  onUnauthenticated,
   onDismiss,
   onPlaylistUpdated,
 }: {
@@ -141,7 +135,6 @@ function PlaylistPicker({
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
-  onUnauthenticated: () => void;
   onDismiss: () => void;
   onPlaylistUpdated?: (playlist: PlaylistDetail) => void;
 }) {
@@ -175,15 +168,14 @@ function PlaylistPicker({
           setLoading(false);
         }
       },
-      (failure) => {
+      () => {
         if (signal.aborted) return;
-        if (failure instanceof ApiError && failure.code === 'unauthenticated') onUnauthenticated();
         setError(copy['selection.targetsError']);
         setLoading(false);
       },
     );
     return () => currentController.abort();
-  }, [client, copy, onUnauthenticated]);
+  }, [client, copy]);
 
   async function addTo(playlist: PlaylistDetail, resume?: AppendContinuation) {
     setBusy(true);
@@ -211,8 +203,6 @@ function PlaylistPicker({
       onDismiss();
       return;
     }
-    if (result.error instanceof ApiError && result.error.code === 'unauthenticated')
-      onUnauthenticated();
     setContinuation({
       playlist: { ...playlist, revision: result.revision },
       value: result.continuation,
@@ -241,8 +231,7 @@ function PlaylistPicker({
       }
       await addTo(data.playlist);
     } catch (failure) {
-      if (failure instanceof ApiError && failure.code === 'unauthenticated') onUnauthenticated();
-      else setError(copy['selection.targetChanged']);
+      setError(copy['selection.targetChanged']);
       setBusy(false);
     }
   }

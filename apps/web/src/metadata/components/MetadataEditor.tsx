@@ -31,7 +31,6 @@ export function MetadataEditor({
   canLyrics,
   onSubmitted,
   onClose,
-  onUnauthenticated,
 }: {
   snapshot: MetadataSnapshot;
   bulk?: {
@@ -47,7 +46,6 @@ export function MetadataEditor({
   canLyrics: boolean;
   onSubmitted: (job: MetadataJob) => void;
   onClose: () => void;
-  onUnauthenticated: () => void;
 }) {
   const copy = messages[locale];
   const dialog = useRef<HTMLDivElement>(null);
@@ -203,10 +201,6 @@ export function MetadataEditor({
     return { patch, valid: Object.keys(nextErrors).length === 0 };
   }
   function handleError(reason: unknown, save = false) {
-    if (reason instanceof ApiError && reason.code === 'unauthenticated') {
-      onUnauthenticated();
-      return;
-    }
     if (!mounted.current || (reason instanceof DOMException && reason.name === 'AbortError'))
       return;
     if (save) setUncertain(true);

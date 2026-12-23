@@ -22,7 +22,6 @@ export function MixesPage({
   fetcher,
   apiOrigin,
   csrfToken,
-  onUnauthenticated,
   canStream,
   sections,
 }: {
@@ -32,7 +31,6 @@ export function MixesPage({
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
-  onUnauthenticated(): void;
   canStream: boolean;
   sections: MusicSectionAvailability;
 }) {
@@ -106,15 +104,14 @@ export function MixesPage({
     )
       .catch((reason) => {
         if (!abort.signal.aborted) {
-          if (errorCode(reason) === 'unauthenticated') onUnauthenticated();
-          else setError(errorCode(reason));
+          setError(errorCode(reason));
         }
       })
       .finally(() => {
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [client, id, attempt, onUnauthenticated]);
+  }, [client, id, attempt]);
   const refreshKey = JSON.stringify(
     (songs ?? []).flatMap((song) =>
       metadata.state.trackVersions.has(song.id)
@@ -133,13 +130,13 @@ export function MixesPage({
             setSongs(
               (previous) => previous?.map((song) => (song.id === fresh.id ? fresh : song)) ?? null,
             );
-        } catch (reason) {
-          if (!abort.signal.aborted && errorCode(reason) === 'unauthenticated') onUnauthenticated();
+        } catch {
+          // The row keeps what it already shows.
         }
       }),
     );
     return () => abort.abort();
-  }, [refreshKey, music, onUnauthenticated]);
+  }, [refreshKey, music]);
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -151,18 +148,15 @@ export function MixesPage({
     } catch (reason) {
       if (!signal.aborted) {
         const code = errorCode(reason);
-        if (code === 'unauthenticated') onUnauthenticated();
-        else {
-          setError(code);
-          if (code === 'conflict') {
-            operation.current = null;
-            if (id) {
-              try {
-                const latest = await client.get(id, signal);
-                if (!signal.aborted) fill(latest);
-              } catch {
-                /* original conflict stays visible */
-              }
+        setError(code);
+        if (code === 'conflict') {
+          operation.current = null;
+          if (id) {
+            try {
+              const latest = await client.get(id, signal);
+              if (!signal.aborted) fill(latest);
+            } catch {
+              /* original conflict stays visible */
             }
           }
         }

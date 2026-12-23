@@ -96,7 +96,6 @@ export function Gallery() {
       fetcher={galleryMetadataFetcher}
       apiOrigin=""
       csrfToken="gallery-csrf"
-      onUnauthenticated={() => undefined}
     >
       <MetadataUIProvider
         locale={locale}
@@ -106,7 +105,6 @@ export function Gallery() {
         canEdit
         canLyrics
         canHistory={false}
-        onUnauthenticated={() => undefined}
       >
         <div className={styles.page} data-fixture={galleryFixtureId}>
           <a className={styles.skip} href="#foundations">

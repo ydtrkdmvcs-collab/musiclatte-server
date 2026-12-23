@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import type { CapabilitiesResponse } from '@musiclatte/contracts';
+import { createSessionStore } from '../src/auth/session-store';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PlayerProvider, usePlayer } from '../src/player/PlayerProvider';
@@ -79,7 +81,6 @@ it('maps offset90 plus media15 to absolute105 and retains one listening instance
       fetcher={fetcher}
       apiOrigin=""
       audioFactory={() => audio}
-      onUnauthenticated={() => {}}
       quality={{ enabled: true, value: 'economy', scope: 'one' }}
       listening={{ enabled: true, scope: 'one', csrfToken: 'fixture' }}
     >
@@ -128,7 +129,7 @@ it('keeps previous audio and queue during plan read and discards late responses'
       : new Promise((done) => {
           resolve = done;
         });
-  const props = { fetcher, apiOrigin: '', audioFactory: () => audio, onUnauthenticated: () => {} };
+  const props = { fetcher, apiOrigin: '', audioFactory: () => audio };
   const view = render(
     <PlayerProvider {...props} quality={{ enabled: true, value: 'economy', scope: 'one' }}>
       <Probe />
@@ -158,7 +159,7 @@ it('applies a new preference only to the next occurrence, including rapid offset
       plan(u.pathname.includes('/two/') ? 'two' : 'one', u.searchParams.get('quality')!),
     );
   };
-  const props = { fetcher, apiOrigin: '', audioFactory: () => audio, onUnauthenticated: () => {} };
+  const props = { fetcher, apiOrigin: '', audioFactory: () => audio };
   const view = render(
     <PlayerProvider {...props} quality={{ enabled: true, value: 'economy', scope: 'one' }}>
       <Probe />
@@ -190,7 +191,6 @@ it('preserves error position and requires explicit original recovery on the same
       fetcher={fetcher}
       apiOrigin=""
       audioFactory={() => audio}
-      onUnauthenticated={() => {}}
       quality={{ enabled: true, value: 'economy', scope: 'one' }}
     >
       <Probe />
@@ -213,7 +213,6 @@ it('preserves error position and requires explicit original recovery on the same
 });
 it('keeps unsupported economy explicit and handles a401 after a stream error', async () => {
   const audio = new AudioFixture();
-  const expired = vi.fn();
   let mode = 'unsupported';
   const fetcher: typeof fetch = async () =>
     mode === 'unauthorized'
@@ -229,12 +228,28 @@ it('keeps unsupported economy explicit and handles a401 after a stream error', a
               }
             : plan(),
         );
+  const session = {
+    schemaVersion: 1 as const,
+    authScheme: 'cookie' as const,
+    username: 'demo-user',
+    csrfToken: 'synthetic-csrf',
+    expiresAt: Date.now() + 3_600_000,
+  };
+  const store = createSessionStore(
+    {
+      read: async () => session,
+      login: async () => session,
+      logout: async () => {},
+      capabilities: async () => ({}) as CapabilitiesResponse,
+    },
+    fetcher,
+  );
+  await store.restore();
   render(
     <PlayerProvider
-      fetcher={fetcher}
+      fetcher={store.fetcher}
       apiOrigin=""
       audioFactory={() => audio}
-      onUnauthenticated={expired}
       quality={{ enabled: true, value: 'economy', scope: 'one' }}
     >
       <Probe />
@@ -252,7 +267,7 @@ it('keeps unsupported economy explicit and handles a401 after a stream error', a
   await waitFor(() => expect(audio.src).toContain('economy'));
   mode = 'unauthorized';
   act(() => audio.emit('error'));
-  await waitFor(() => expect(expired).toHaveBeenCalledOnce());
+  await waitFor(() => expect(store.getSnapshot().reason).toBe('expired'));
 });
 
 it('publishes absolute MediaSession time and advances when an offset resource ends', async () => {
@@ -274,7 +289,6 @@ it('publishes absolute MediaSession time and advances when an offset resource en
       fetcher={fetcher}
       apiOrigin=""
       audioFactory={() => audio}
-      onUnauthenticated={() => {}}
       quality={{ enabled: true, value: 'economy', scope: 'one' }}
     >
       <Probe />
@@ -308,7 +322,6 @@ it('advances shuffled repeat-all after a near-complete economy stream ends', asy
       fetcher={fetcher}
       apiOrigin=""
       audioFactory={() => audio}
-      onUnauthenticated={() => {}}
       quality={{ enabled: true, value: 'economy', scope: 'one' }}
     >
       <Probe />

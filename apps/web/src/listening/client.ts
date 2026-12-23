@@ -1,4 +1,5 @@
 import type { ListeningDeliveryStatus, ListeningEventInput } from '@musiclatte/contracts';
+import { sendRequest } from '../api/request';
 export interface ListeningObserverState {
   pending: number;
   failed: number;
@@ -14,7 +15,7 @@ export const initialListeningObserver: ListeningObserverState = {
   revision: 0,
 };
 interface Pending {
-  body: string;
+  event: Readonly<ListeningEventInput>;
   createdAt: number;
   attempts: number;
   controller: AbortController;
@@ -25,7 +26,6 @@ export function createListeningSender({
   fetcher,
   apiOrigin,
   csrfToken,
-  onUnauthenticated,
   onChange = () => {},
   onRecorded = () => {},
   clock = Date.now,
@@ -33,7 +33,6 @@ export function createListeningSender({
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
-  onUnauthenticated(): void;
   onChange?(state: ListeningObserverState): void;
   onRecorded?(): void;
   clock?: () => number;
@@ -75,24 +74,15 @@ export function createListeningSender({
     let terminal = false;
     let recorded: ListeningDeliveryStatus | null = null;
     try {
-      const response = await fetcher(`${apiOrigin}/api/v1/listening/events`, {
+      const response = await sendRequest(fetcher, `${apiOrigin}/api/v1/listening/events`, {
         method: 'POST',
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Musiclatte-Client': 'web',
-          'X-CSRF-Token': csrfToken,
-          Accept: 'application/json',
-        },
-        body: item.body,
-        signal: AbortSignal.any([item.controller.signal, AbortSignal.timeout(15000)]),
+        body: item.event,
+        csrfToken,
+        signal: item.controller.signal,
       });
       if (disposed || item.controller.signal.aborted) return;
       if (response.status === 401) {
         dispose();
-        onUnauthenticated();
         return;
       }
       terminal = [400, 403, 409].includes(response.status);
@@ -141,7 +131,7 @@ export function createListeningSender({
         state = { ...state, dropped: state.dropped + 1 };
       }
       const item: Pending = {
-        body: JSON.stringify(event),
+        event: structuredClone(event),
         createdAt: Date.parse(event.startedAt),
         attempts: 0,
         controller: new AbortController(),

@@ -1,5 +1,6 @@
 import { SCHEMA_VERSION } from '../src/storage/database.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { importLifecycle } from '../../../tests/support/import-lifecycle.js';
 import { createTestContext } from '../../../tests/support/session-storage-harness.js';
 
 let context: Awaited<ReturnType<typeof createTestContext>> | undefined;
@@ -24,7 +25,7 @@ describe('durable worker prerequisites', () => {
   /** Running cancellation retains ownership until process termination and cleanup are acknowledged. */
   it('should cancel queued items immediately and retain running leases', async () => {
     const c = await makeSUT();
-    c.imports.claimNext({ workerId: 'worker', leaseDurationMs: 1000, engineVersion: 'seed' });
+    importLifecycle(c.db, c.clock).claim();
     expect(c.imports.requestCancel('job')?.items.map((item) => item.stage)).toEqual([
       'resolving',
       'cancelled',
@@ -321,24 +322,6 @@ describe('publication and recovery boundaries', () => {
     expect(s.item().stage).toBe('failed');
     expect(s.events()).toHaveLength(0);
     expect(s.files()).toHaveLength(0);
-  });
-  /** Pending links cannot be used to claim that gonic registration succeeded. */
-  it('should reject ready transitions using a pending media link', async () => {
-    const s = await workerSUT();
-    await s.worker.runOnce();
-    s.expire();
-    s.c.imports.claimNext({
-      workerId: 'registration-owner',
-      leaseDurationMs: 1000,
-      engineVersion: 'seed',
-    });
-    expect(() =>
-      s.c.imports.finishRegistration({
-        itemId: 'item',
-        workerId: 'registration-owner',
-        mediaLinkId: s.item().mediaLinkId!,
-      }),
-    ).toThrow();
   });
   /** Wrong-source existing payloads are preserved byte-for-byte and produce no receipt. */
   it('should preserve a conflicting legacy file', async () => {

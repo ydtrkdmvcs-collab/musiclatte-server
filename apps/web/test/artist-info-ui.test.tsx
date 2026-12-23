@@ -32,7 +32,6 @@ it('keeps local artist navigation and exposes plain expandable information', asy
       fetcher={fetcher}
       apiOrigin="https://api.example.test"
       coverUrl={(id) => `/api/v1/media/cover/${encodeURIComponent(id)}`}
-      onUnauthenticated={() => {}}
     />,
   );
   expect(await screen.findByText(/Long biography/)).toBeTruthy();
@@ -76,7 +75,6 @@ it('keeps empty and retryable failure independent', async () => {
       fetcher={fetcher}
       apiOrigin=""
       coverUrl={() => ''}
-      onUnauthenticated={() => {}}
     />,
   );
   expect((await screen.findByRole('alert')).textContent).toContain('unavailable');
@@ -104,7 +102,6 @@ it('ignores a stale artist response after rapid navigation', async () => {
     fetcher,
     apiOrigin: '',
     coverUrl: () => '',
-    onUnauthenticated: () => {},
   };
   const view = render(<ArtistInfoPanel {...props} artistId="ar-1" />);
   view.rerender(<ArtistInfoPanel {...props} artistId="ar-2" />);

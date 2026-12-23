@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createExternalWatchRepository } from '../src/storage/external-watch-repository.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { observeScan } from '../../../tests/support/external-watch-harness.js';
+import { importLifecycle } from '../../../tests/support/import-lifecycle.js';
 import { createTestContext, proof } from '../../../tests/support/session-storage-harness.js';
 let ctx: Awaited<ReturnType<typeof createTestContext>> | undefined;
 afterEach(() => {
@@ -63,20 +65,23 @@ describe('management backup and offline restore', () => {
         },
       ],
     });
-    watch.ensureRoot({
-      libraryId: 'music',
-      accountDirectory: 'listener',
-      identityKey: 'f'.repeat(64),
-    });
-    watch.observe({
-      libraryId: 'music',
-      accountDirectory: 'listener',
-      identityKey: 'f'.repeat(64),
-      relativeFileKey: 'listener/song.mp3',
-      state: 'settling',
-      fingerprint: { device: 1, inode: 2, size: 3, mtimeNs: 4, ctimeNs: 5, linkCount: 1 },
-      nextAttemptAt: 20,
-    });
+    observeScan(
+      watch,
+      { libraryId: 'music', accountDirectory: 'listener', identityKey: 'f'.repeat(64) },
+      [
+        {
+          relativeFileKey: 'listener/song.mp3',
+          fingerprint: {
+            device: '1',
+            inode: '2',
+            size: '3',
+            mtimeNs: '4',
+            ctimeNs: '5',
+            linkCount: 1,
+          },
+        },
+      ],
+    );
     expect(
       watch.claimObservations({
         workerId: 'worker-before-backup',
@@ -147,40 +152,10 @@ describe('management backup and offline restore', () => {
       items: [{ id: 'item-1', sourceId: 'video-1' }],
     };
     c.imports.createJob(input);
-    c.imports.claimNext({
-      workerId: 'worker-1',
-      leaseDurationMs: 100,
-      engineVersion: 'nightly-1',
-    });
-    c.imports.advanceItem({
-      itemId: 'item-1',
-      workerId: 'worker-1',
-      stage: 'downloading',
-      observed: {
-        title: 'Synthetic title',
-        channel: 'Synthetic channel',
-        channelId: 'channel-1',
-      },
-    });
-    for (const stage of ['postprocessing', 'publishing'] as const)
-      c.imports.advanceItem({ itemId: 'item-1', workerId: 'worker-1', stage });
-    c.mediaLinks.create({
-      id: 'media-1',
-      libraryId: 'library-1',
-      relativeFileKey: 'Channel [channel-1]/Song [video-1].mp3',
-      gonicSongId: 'song-1',
-    });
-    c.imports.recordPublished({
-      itemId: 'item-1',
-      workerId: 'worker-1',
-      eventId: 'event-1',
-      mediaLinkId: 'media-1',
-    });
-    c.imports.finishRegistration({
-      itemId: 'item-1',
-      workerId: 'worker-1',
-      mediaLinkId: 'media-1',
-    });
+    const worker = importLifecycle(c.db, c.clock);
+    worker.startPublishing(worker.claim().id, 'Channel [channel-1]/Song [video-1].mp3');
+    worker.ledger.complete('item-1', false);
+    worker.register('item-1', 'song-1');
 
     const snapshot = join(c.root, 'import-snapshot');
     await c.createBackup(c.db, c.keyPath, snapshot);

@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { MetadataJob, MetadataPatch, MetadataSnapshot } from '@musiclatte/contracts';
 import { Action } from '../../design/components/Action';
 import { messages, type Locale } from '../../i18n';
-import { ApiError } from '../../auth/client';
 import { newPlaylistOperationId } from '../../playlists/operation-id';
 import type { MetadataClient } from '../client';
 import { retryTargets } from '../bulk';
@@ -19,14 +18,12 @@ export function MetadataRetry({
   client,
   csrfToken,
   onSubmitted,
-  onUnauthenticated,
 }: {
   job: MetadataJob;
   locale: Locale;
   client: MetadataClient;
   csrfToken: string;
   onSubmitted: (job: MetadataJob) => void;
-  onUnauthenticated: () => void;
 }) {
   const copy = messages[locale];
   const candidates = retryTargets(job);
@@ -45,7 +42,6 @@ export function MetadataRetry({
           client={client}
           csrfToken={csrfToken}
           onClose={() => setOpen(false)}
-          onUnauthenticated={onUnauthenticated}
           onSubmitted={(result) => {
             setDone(true);
             setOpen(false);
@@ -62,7 +58,6 @@ function RetryDialog({
   client,
   csrfToken,
   onSubmitted,
-  onUnauthenticated,
   onClose,
 }: Parameters<typeof MetadataRetry>[0] & { onClose: () => void }) {
   const copy = messages[locale];
@@ -100,15 +95,14 @@ function RetryDialog({
           setReview({ operationId: newPlaylistOperationId(), entries });
       } catch (reason) {
         if (controller.signal.aborted) return;
-        if (reason instanceof ApiError && reason.code === 'unauthenticated') onUnauthenticated();
-        else setError('metadata.retryPrepareFailed');
+        setError('metadata.retryPrepareFailed');
       } finally {
         if (!controller.signal.aborted) setBusy(false);
       }
     }
     void prepare();
     return () => controller.abort();
-  }, [job, client, csrfToken, onUnauthenticated]);
+  }, [job, client, csrfToken]);
   async function submit() {
     if (!review || active.current) return;
     active.current = true;
@@ -129,11 +123,8 @@ function RetryDialog({
       if (!lifecycle.current.signal.aborted) onSubmitted(result);
     } catch (reason) {
       if (lifecycle.current.signal.aborted) return;
-      if (reason instanceof ApiError && reason.code === 'unauthenticated') onUnauthenticated();
-      else {
-        setUncertain(true);
-        setError('metadata.uncertain');
-      }
+      setUncertain(true);
+      setError('metadata.uncertain');
     } finally {
       active.current = false;
       if (!lifecycle.current.signal.aborted) setBusy(false);

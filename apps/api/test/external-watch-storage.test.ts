@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { observeScan } from '../../../tests/support/external-watch-harness.js';
 import { createTestContext } from '../../../tests/support/session-storage-harness.js';
 
 let ctx: Awaited<ReturnType<typeof createTestContext>> | undefined;
@@ -139,29 +140,24 @@ describe('external watch storage', () => {
         },
       ],
     });
-    repository.ensureRoot({
+    const account = {
       libraryId: 'music',
       accountDirectory: 'listener',
       identityKey: 'd'.repeat(64),
-    });
-    repository.observe({
-      libraryId: 'music',
-      accountDirectory: 'listener',
-      identityKey: 'd'.repeat(64),
+    };
+    const entry = {
       relativeFileKey: 'listener/nested/song.MP3',
-      state: 'settling',
-      fingerprint: { device: 1, inode: 2, size: 3, mtimeNs: 4, ctimeNs: 5, linkCount: 1 },
-      nextAttemptAt: 0,
-    });
-    repository.observe({
-      libraryId: 'music',
-      accountDirectory: 'listener',
-      identityKey: 'd'.repeat(64),
-      relativeFileKey: 'listener/nested/song.MP3',
-      state: 'settling',
-      fingerprint: { device: 1, inode: 2, size: 3, mtimeNs: 4, ctimeNs: 5, linkCount: 1 },
-      nextAttemptAt: 0,
-    });
+      fingerprint: {
+        device: '1',
+        inode: '2',
+        size: '3',
+        mtimeNs: '4',
+        ctimeNs: '5',
+        linkCount: 1,
+      },
+    };
+    observeScan(repository, account, [entry]);
+    observeScan(repository, account, [entry]);
     expect(
       ctx.db.connection.prepare('SELECT count(*) AS count FROM external_file_observations').get(),
     ).toEqual({ count: 1 });

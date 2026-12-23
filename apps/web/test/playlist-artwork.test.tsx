@@ -68,7 +68,6 @@ function makeSUT() {
     locale: 'en' as const,
     fetcher,
     apiOrigin: 'https://api.example.test',
-    onUnauthenticated: vi.fn(),
     canWrite: false,
     csrfToken: 'fixture-a',
   };
@@ -190,10 +189,11 @@ describe('playlist artwork admission', () => {
     await screen.findByRole('link', { name: /List 1.*3 songs/ });
     await finish(pending, 1, 'stale-account');
     expect(screen.getByRole('link', { name: /List 1.*3 songs/ }).querySelector('img')).toBeNull();
-    visible(summaries[0]!.id);
+    visible(summaries[0]!.id, 'missing');
     expect(pending).toHaveLength(3);
     await finish(pending, 2, undefined, 401);
-    expect(props.onUnauthenticated).toHaveBeenCalledTimes(1);
+    // An expired session answers every cover alike, so the queue stops.
+    expect(pending).toHaveLength(3);
   });
 
   /** Without IntersectionObserver the same admission queue remains bounded and progresses after errors. */

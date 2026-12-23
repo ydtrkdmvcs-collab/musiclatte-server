@@ -81,7 +81,7 @@ function makeSUT() {
       ? Response.json({ error: { code: 'upstream_unavailable' } }, { status: 503 })
       : Response.json({ schemaVersion: 1, jobs, libraries: [{ id: 'music' }], nextCursor: null });
   };
-  const store = createImportStore(createImportClient({ fetcher }), 'synthetic', () => {});
+  const store = createImportStore(createImportClient({ fetcher }), 'synthetic');
   stores.push(store);
   return {
     store,
@@ -239,7 +239,7 @@ it('should preserve exhausted history and load the original job for a retry link
       nextCursor: path.includes('?') ? null : 'page-two',
     });
   };
-  const store = createImportStore(createImportClient({ fetcher }), 'synthetic', () => {});
+  const store = createImportStore(createImportClient({ fetcher }), 'synthetic');
   stores.push(store);
   await store.refresh();
   expect(store.getSnapshot().jobs.some((j) => j.id === 'parent')).toBe(true);

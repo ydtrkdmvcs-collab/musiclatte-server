@@ -11,25 +11,17 @@ export async function restoreMetadataReferencesForSuccessor(input: {
   username: string;
   baseline: MetadataReferences;
   newTrackId: string;
-  predecessorTrackIds?: readonly string[];
-  allowIdentityReuse?: boolean;
+  /** The recorded succession; it names the baseline track even when Gonic reused its ID. */
+  predecessorTrackIds: readonly string[];
   signal?: AbortSignal;
 }) {
   const baseline = decodeMetadataReferences(input.baseline);
-  const identityReused = baseline.trackId === input.newTrackId;
-  const predecessorTrackIds = [...new Set(input.predecessorTrackIds ?? [baseline.trackId])].filter(
-    (trackId) => trackId !== input.newTrackId,
-  );
-  if (
-    (identityReused && !input.allowIdentityReuse) ||
-    (!identityReused && !predecessorTrackIds.includes(baseline.trackId))
-  )
-    throw new Error('reference_conflict');
+  if (!input.predecessorTrackIds.includes(baseline.trackId)) throw new Error('reference_conflict');
   const references = createSuccessorReferences({
     client: input.client,
     username: input.username,
     successor: input.newTrackId,
-    predecessors: predecessorTrackIds,
+    predecessors: input.predecessorTrackIds.filter((trackId) => trackId !== input.newTrackId),
     basis: 'account-snapshot',
     signal: input.signal,
   });

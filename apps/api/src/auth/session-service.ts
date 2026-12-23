@@ -66,6 +66,16 @@ export function upstreamError(error: unknown): ApiError {
   }
   return new ApiError(503, 'upstream_unavailable');
 }
+/** Library data and collections also have to tell a missing item from an unusable request. */
+export function libraryError(error: unknown): ApiError {
+  if (error instanceof SubsonicError) {
+    if (error.kind === 'not_found' || error.httpStatus === 404)
+      return new ApiError(404, 'not_found');
+    if (error.kind === 'protocol_incompatible') return new ApiError(422, 'upstream_incompatible');
+    if (error.kind === 'invalid_request') return new ApiError(400, 'invalid_request');
+  }
+  return upstreamError(error);
+}
 export function createAuthSigner(signingKey: Uint8Array) {
   const key = Buffer.from(signingKey);
   if (key.length !== 32) throw new Error('Invalid authentication configuration');

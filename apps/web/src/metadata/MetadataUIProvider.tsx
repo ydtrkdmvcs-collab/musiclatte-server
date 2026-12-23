@@ -17,7 +17,6 @@ interface MetadataUIContext {
   bulkFields?: readonly string[];
   accept(job: MetadataJob): void;
   open(snapshot: MetadataSnapshot): void;
-  onUnauthenticated(): void;
 }
 const Context = createContext<MetadataUIContext>({
   locale: 'en',
@@ -29,7 +28,6 @@ const Context = createContext<MetadataUIContext>({
   canHistory: false,
   open: () => undefined,
   accept: () => undefined,
-  onUnauthenticated: () => undefined,
 });
 export function MetadataUIProvider({
   children,
@@ -88,7 +86,6 @@ export function MetadataUIProvider({
           client={sync.client}
           onSubmitted={submitted}
           onClose={close}
-          onUnauthenticated={options.onUnauthenticated}
         />
       )}
     </Context.Provider>

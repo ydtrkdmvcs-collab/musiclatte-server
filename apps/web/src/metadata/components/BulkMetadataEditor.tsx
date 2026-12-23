@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { MetadataJob, MetadataSnapshot } from '@musiclatte/contracts';
 import { Action } from '../../design/components/Action';
 import { messages, type Locale } from '../../i18n';
-import { ApiError } from '../../auth/client';
 import type { MetadataClient } from '../client';
 import { uniqueTargets } from '../bulk';
 import { useMetadataFocus } from '../modal-focus';
@@ -19,7 +18,6 @@ export function BulkMetadataEditor({
   apiOrigin,
   onClose,
   onSubmitted,
-  onUnauthenticated,
 }: {
   ids: readonly string[];
   occurrenceCount: number;
@@ -30,7 +28,6 @@ export function BulkMetadataEditor({
   apiOrigin: string;
   onClose: () => void;
   onSubmitted: (job: MetadataJob) => void;
-  onUnauthenticated: () => void;
 }) {
   const copy = messages[locale];
   const [targets, setTargets] = useState<Target[]>();
@@ -74,10 +71,6 @@ export function BulkMetadataEditor({
           result.push({ id, snapshot, libraryId: scope.libraryId });
         } catch (error) {
           if (controller.signal.aborted) return;
-          if (error instanceof ApiError && error.code === 'unauthenticated') {
-            onUnauthenticated();
-            return;
-          }
           result.push({ id, reason: 'file_unavailable' });
         }
       }
@@ -85,7 +78,7 @@ export function BulkMetadataEditor({
     }
     void read();
     return () => controller.abort();
-  }, [key, client, csrfToken, onUnauthenticated, attempt]);
+  }, [key, client, csrfToken, attempt]);
   const blocked = targets?.filter((item) => item.reason) ?? [];
   const groups = [
     ...new Set(targets?.flatMap((item) => (item.libraryId ? [item.libraryId] : [])) ?? []),
@@ -113,7 +106,6 @@ export function BulkMetadataEditor({
         canLyrics={false}
         onClose={onClose}
         onSubmitted={onSubmitted}
-        onUnauthenticated={onUnauthenticated}
       />
     );
   return (

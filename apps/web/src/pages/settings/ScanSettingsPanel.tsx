@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ApiErrorCode, ScanSettings } from '@musiclatte/contracts';
 import { createScanClient } from '../../scan/client';
-import { errorCode } from '../../auth/client';
+import { errorCode, isDenied } from '../../auth/client';
 import { Action } from '../../design/components/Action';
 import { TextField } from '../../design/components/TextField';
 import { StatusSurface } from '../../design/components/StatusSurface';
@@ -13,14 +13,12 @@ export function ScanSettingsPanel({
   fetcher,
   apiOrigin,
   csrfToken,
-  onUnauthenticated,
   onRetryCapabilities,
 }: {
   locale: Locale;
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
-  onUnauthenticated: () => void;
   onRetryCapabilities: () => void;
 }) {
   const copy = messages[locale];
@@ -36,14 +34,13 @@ export function ScanSettingsPanel({
   const lock = useRef(false);
   const generation = useRef(0);
   const blocked = useRef(false);
-  const callbacks = useRef({ onUnauthenticated, onRetryCapabilities });
-  callbacks.current = { onUnauthenticated, onRetryCapabilities };
+  const callbacks = useRef({ onRetryCapabilities });
+  callbacks.current = { onRetryCapabilities };
   function fail(reason: unknown) {
     const code = errorCode(reason);
     setError(code);
-    if (code === 'unauthenticated' || code === 'forbidden') blocked.current = true;
-    if (code === 'unauthenticated') callbacks.current.onUnauthenticated();
-    if (code === 'forbidden') callbacks.current.onRetryCapabilities();
+    if (code === 'unauthenticated' || isDenied(reason)) blocked.current = true;
+    if (isDenied(reason)) callbacks.current.onRetryCapabilities();
   }
   async function load(signal: AbortSignal) {
     blocked.current = false;

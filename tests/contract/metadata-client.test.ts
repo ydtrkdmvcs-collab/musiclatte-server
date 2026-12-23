@@ -81,10 +81,11 @@ describe('metadata client transport', () => {
     for (const [status, code] of [
       [401, 'unauthenticated'],
       [403, 'forbidden'],
+      [403, 'csrf_rejected'],
       [500, 'internal_error'],
     ] as const) {
       const client = await makeSUT(async () =>
-        Response.json({ schemaVersion: 1, error: { code: 'internal_error' } }, { status }),
+        Response.json({ schemaVersion: 1, error: { code } }, { status }),
       );
       await expect(
         client.organizationStatuses(targets, { csrfToken: 'synthetic-csrf' }),

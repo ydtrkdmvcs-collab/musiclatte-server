@@ -90,7 +90,6 @@ export function compactImportJobs(
 export function createImportStore(
   client: ReturnType<typeof createImportClient>,
   csrfToken: string,
-  onUnauthenticated: () => void,
 ) {
   let state: ImportState = {
     jobs: [],
@@ -132,11 +131,6 @@ export function createImportStore(
     if (failures || state.jobs.some(activeImport))
       timer = setTimeout(() => void refresh(false), failures ? 2000 * 2 ** failures : 2000);
   }
-  function failed(error: unknown) {
-    const code = errorCode(error);
-    if (code === 'unauthenticated') onUnauthenticated();
-    return code;
-  }
   async function refresh(manual = true, cursor?: string) {
     if (disposed || !visible() || state.busy) return;
     if (manual) failures = 0;
@@ -177,7 +171,7 @@ export function createImportStore(
     } catch (error) {
       if (disposed || signal.aborted || version !== generation) return;
       failures++;
-      update({ loading: false, error: failed(error) });
+      update({ loading: false, error: errorCode(error) });
     }
     schedule();
   }
@@ -208,7 +202,7 @@ export function createImportStore(
       failures = 0;
     } catch (error) {
       if (disposed || signal.aborted) return;
-      update({ busy: false, requestError: failed(error) });
+      update({ busy: false, requestError: errorCode(error) });
     }
     schedule();
   }

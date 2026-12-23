@@ -27,7 +27,6 @@ export function FavoritesProvider({
   enabled,
   fetcher,
   apiOrigin,
-  onUnauthenticated,
 }: {
   children: ReactNode;
   accountId: string;
@@ -35,12 +34,11 @@ export function FavoritesProvider({
   enabled: boolean;
   fetcher: typeof fetch;
   apiOrigin: string;
-  onUnauthenticated: () => void;
 }) {
   const client = useMemo(() => createFavoritesClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const invalidateAccountSummary = useInvalidateAccountSummary();
   const [store] = useState(() =>
-    createFavoritesStore({ client, onUnauthenticated, onCountChanged: invalidateAccountSummary }),
+    createFavoritesStore({ client, onCountChanged: invalidateAccountSummary }),
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const metadata = useMetadataSync();

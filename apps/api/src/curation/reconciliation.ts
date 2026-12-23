@@ -8,7 +8,10 @@ import { requiredFingerprint } from './policy.js';
 import type { createMetadataHelper, MetadataTagSnapshot } from '../metadata/helper-client.js';
 import type { createMetadataFileAccess } from '../metadata/file-access.js';
 import { createMediaPublicationLedger, type createMediaFence } from '../metadata/media-fence.js';
-import { createMediaLinkRepository } from '../storage/media-link-repository.js';
+import {
+  createMediaLinkChanges,
+  createMediaLinkRepository,
+} from '../storage/media-link-repository.js';
 import { validateExistingRelativeKey } from '../imports/policy.js';
 import { isOrganizationAlbumProjectionPending } from '../metadata/organization-album-projection.js';
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -94,6 +97,7 @@ export function createCurationReconciler(options: CurationReconcilerOptions) {
   const db = database.connection;
   const revisions = createMetadataRevision(options.signingKey);
   const links = createMediaLinkRepository(options);
+  const linkChanges = createMediaLinkChanges(db);
   const publications = createMediaPublicationLedger(database, options.clock);
   return {
     async reconcile(trackRef: string, signal?: AbortSignal): Promise<void> {
@@ -167,9 +171,12 @@ export function createCurationReconciler(options: CurationReconcilerOptions) {
             if (fresh.track_id !== row.track_id || fresh.library_id !== row.library_id)
               throw new Error('revision_conflict');
             if (oldLink && oldLink.relativeFileKey !== key) {
-              db.prepare(
-                'UPDATE media_links SET relative_file_key=?,revision=revision+1,validated_at=? WHERE id=? AND revision=?',
-              ).run(key, options.clock(), oldLink.id, oldLink.revision);
+              linkChanges.move({
+                id: oldLink.id,
+                revision: oldLink.revision,
+                relativeFileKey: key,
+                at: options.clock(),
+              });
               repository.transition(trackRef, { type: 'reopened' });
             }
             if (byFile?.gonicSongId && byFile.gonicSongId !== row.track_id) {
@@ -188,9 +195,13 @@ export function createCurationReconciler(options: CurationReconcilerOptions) {
               db.prepare(
                 "UPDATE curation_tracks SET tombstoned=1,file_identity=NULL,validation='stale',base_status=CASE base_status WHEN 'completed' THEN 'needs_review' ELSE base_status END WHERE library_id=? AND track_id=?",
               ).run(library.id, byFile.gonicSongId);
-              db.prepare(
-                'UPDATE media_links SET gonic_song_id=?,revision=revision+1,validated_at=? WHERE id=? AND revision=?',
-              ).run(row.track_id!, options.clock(), byFile.id, byFile.revision);
+              linkChanges.rebind({
+                id: byFile.id,
+                revision: byFile.revision,
+                relativeFileKey: key,
+                songId: String(row.track_id),
+                at: options.clock(),
+              });
               db.prepare(
                 "INSERT INTO curation_source_events(library_id,media_link_id,track_id,kind,source_key,created_at) VALUES(?,?,?,'verified_rebinding',?,?)",
               ).run(

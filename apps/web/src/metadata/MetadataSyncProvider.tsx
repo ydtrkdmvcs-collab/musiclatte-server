@@ -42,7 +42,6 @@ export function MetadataSyncProvider({
   fetcher,
   apiOrigin,
   csrfToken,
-  onUnauthenticated,
 }: {
   children: ReactNode;
   scope: string;
@@ -50,7 +49,6 @@ export function MetadataSyncProvider({
   fetcher: typeof fetch;
   apiOrigin: string;
   csrfToken: string;
-  onUnauthenticated: () => void;
 }) {
   const current = useRef({ scope, active: true });
   current.current.scope = scope;
@@ -67,17 +65,13 @@ export function MetadataSyncProvider({
     () => createCurationClient({ fetcher, apiOrigin }),
     [scope, fetcher, apiOrigin],
   );
-  const store = useMemo(
-    () => createMetadataSyncStore({ client, onUnauthenticated }),
-    [client, onUnauthenticated],
-  );
+  const store = useMemo(() => createMetadataSyncStore({ client }), [client]);
   const organizationStore = useMemo(
     () =>
       createOrganizationStateStore({
         load: (targets, signal) => client.organizationStatuses(targets, { csrfToken, signal }),
-        onUnauthenticated,
       }),
-    [client, csrfToken, onUnauthenticated],
+    [client, csrfToken],
   );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   useLayoutEffect(() => {

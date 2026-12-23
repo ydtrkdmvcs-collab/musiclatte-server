@@ -55,7 +55,9 @@ export function Router({
   apiOrigin?: string;
   audioFactory?: () => PlayerAudio;
 }) {
-  const [store] = useState(() => createSessionStore(createSessionClient({ fetcher, apiOrigin })));
+  const [store] = useState(() =>
+    createSessionStore(createSessionClient({ fetcher, apiOrigin }), fetcher),
+  );
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const accountKey = JSON.stringify([state.session?.username, state.session?.csrfToken]);
   const identity = useRef<{ account: string; instance: string | undefined; epoch: number }>({
@@ -307,9 +309,8 @@ export function Router({
         state.session.csrfToken,
       ])}
       enabled={canFavorites || canReadPlaylists}
-      fetcher={fetcher}
+      fetcher={store.fetcher}
       apiOrigin={apiOrigin}
-      onUnauthenticated={store.expire}
     >
       <MetadataSyncProvider
         key={JSON.stringify([
@@ -324,18 +325,16 @@ export function Router({
           state.capabilities?.revision,
         ])}
         enabled={state.capabilities?.features['metadata.write']?.supported === true}
-        fetcher={fetcher}
+        fetcher={store.fetcher}
         apiOrigin={apiOrigin}
         csrfToken={state.session.csrfToken}
-        onUnauthenticated={store.expire}
       >
         <FavoritesProvider
           accountId={state.session.username}
           csrfToken={state.session.csrfToken}
           enabled={canFavorites}
-          fetcher={fetcher}
+          fetcher={store.fetcher}
           apiOrigin={apiOrigin}
-          onUnauthenticated={store.expire}
         >
           <PlayerProvider
             {...(playbackPreference.value
@@ -357,9 +356,8 @@ export function Router({
               ]),
               csrfToken: state.session.csrfToken,
             }}
-            fetcher={fetcher}
+            fetcher={store.fetcher}
             apiOrigin={apiOrigin}
-            onUnauthenticated={store.expire}
             {...(audioFactory ? { audioFactory } : {})}
           >
             <SelectionProvider>
@@ -373,7 +371,6 @@ export function Router({
                 canLyrics={canLyrics}
                 canCuration={canCuration}
                 canHistory={canMetadataHistory}
-                onUnauthenticated={store.expire}
               >
                 <AppShell
                   locale={locale}
@@ -389,14 +386,13 @@ export function Router({
                   player={
                     <PlayerSurface
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
                       scope={JSON.stringify([
                         location,
                         state.session.username,
                         state.capabilities?.instanceId,
                       ])}
-                      onUnauthenticated={store.expire}
                     />
                   }
                 >
@@ -412,11 +408,10 @@ export function Router({
                         ])}
                         base={base}
                         locale={locale}
-                        fetcher={fetcher}
+                        fetcher={store.fetcher}
                         apiOrigin={apiOrigin}
                         canStream={canStream}
                         sections={musicSections}
-                        onUnauthenticated={store.expire}
                       />
                     ) : (
                       <div className={styles.settings}>
@@ -472,9 +467,8 @@ export function Router({
                       key={`${state.capabilities?.instanceId}:${state.session.username}:${state.session.csrfToken}`}
                       base={base}
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
-                      onUnauthenticated={store.expire}
                       canStream={canStream}
                       canWritePlaylists={canWritePlaylists}
                       csrfToken={state.session.csrfToken}
@@ -500,10 +494,9 @@ export function Router({
                     <ImportPage
                       key={`${state.capabilities?.instanceId}:${state.session.username}:${state.session.csrfToken}`}
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
                       csrfToken={state.session.csrfToken}
-                      onUnauthenticated={store.expire}
                     />
                   ) : currentImportsPath ? (
                     <div className={styles.settings}>
@@ -540,9 +533,8 @@ export function Router({
                     <FavoritesPage
                       base={base}
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
-                      onUnauthenticated={store.expire}
                       canStream={canStream}
                       sections={musicSections}
                       canWritePlaylists={canWritePlaylists}
@@ -577,9 +569,8 @@ export function Router({
                       <PlaylistsPage
                         base={base}
                         locale={locale}
-                        fetcher={fetcher}
+                        fetcher={store.fetcher}
                         apiOrigin={apiOrigin}
-                        onUnauthenticated={store.expire}
                         canWrite={canWritePlaylists}
                         csrfToken={state.session.csrfToken}
                       />
@@ -588,9 +579,8 @@ export function Router({
                         id={currentPlaylistRoute.id}
                         base={base}
                         locale={locale}
-                        fetcher={fetcher}
+                        fetcher={store.fetcher}
                         apiOrigin={apiOrigin}
-                        onUnauthenticated={store.expire}
                         canStream={canStream}
                         canWrite={canWritePlaylists}
                         canFavorites={canFavorites}
@@ -625,9 +615,8 @@ export function Router({
                       kind={currentListening}
                       locale={locale}
                       base={base}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
-                      onUnauthenticated={store.expire}
                       canStream={canStream}
                       sections={musicSections}
                     />
@@ -637,10 +626,9 @@ export function Router({
                       {...currentMix}
                       base={base}
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
                       csrfToken={state.session.csrfToken}
-                      onUnauthenticated={store.expire}
                       canStream={canStream}
                       sections={musicSections}
                     />
@@ -662,9 +650,8 @@ export function Router({
                       location={location}
                       base={base}
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
-                      onUnauthenticated={store.expire}
                       canStream={canStream}
                       canRandom={canRandom}
                       canArtistInfo={canArtistInfo}
@@ -678,10 +665,9 @@ export function Router({
                       playbackQuality={{ enabled: canQuality, preference: playbackPreference }}
                       state={state}
                       locale={locale}
-                      fetcher={fetcher}
+                      fetcher={store.fetcher}
                       apiOrigin={apiOrigin}
                       onRetryCapabilities={() => void store.restore()}
-                      onUnauthenticated={store.expire}
                     />
                   ) : (
                     <div className={styles.settings}>

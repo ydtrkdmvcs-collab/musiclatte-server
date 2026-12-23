@@ -47,7 +47,6 @@ it('preserves current source while selecting a native radio and applies economy 
       <PlayerProvider
         apiOrigin=""
         fetcher={fetcher}
-        onUnauthenticated={() => {}}
         audioFactory={() => audio}
         {...(pref.value
           ? { quality: { enabled: true, value: pref.value, scope: pref.scope } }

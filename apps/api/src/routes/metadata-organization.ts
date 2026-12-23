@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   organizationRequestSchemas as requests,
   organizationResponseSchemas as responses,
@@ -13,6 +13,7 @@ import {
   decodeOrganizationStatusRequest,
   decodeUnorganizedSelectionRequest,
 } from '@musiclatte/contracts';
+import { whileConnected } from '../auth/authenticated-request.js';
 import { requiredCredentials } from '../auth/guards.js';
 import { cookieMutation, requireJSON } from '../auth/csrf.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
@@ -31,6 +32,7 @@ export function registerMetadataOrganizationRoutes(
   const getService = () => (organization ??= createOrganizationService(sessionService));
   const boundary = async <T>(
     request: FastifyRequest,
+    reply: FastifyReply,
     options: { json: boolean; scopes: readonly AccessTokenScope[] },
     work: (
       principal: Awaited<ReturnType<typeof verifyAccessTokenPrincipal>>,
@@ -46,20 +48,14 @@ export function registerMetadataOrganizationRoutes(
     )
       throw new ApiError(403, 'forbidden');
     if (options.json) requireJSON(request);
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    request.raw.once('aborted', abort);
-    if (request.raw.destroyed) abort();
-    try {
+    return whileConnected(request, reply, async (signal) => {
       const principal = await verifyAccessTokenPrincipal(
         sessionService,
         credentials.token,
         options.scopes,
       );
-      return await work(principal, controller.signal);
-    } finally {
-      request.raw.off('aborted', abort);
-    }
+      return work(principal, signal);
+    });
   };
   const writeBoundary = {
     json: true,
@@ -67,6 +63,7 @@ export function registerMetadataOrganizationRoutes(
   } as const;
   const statusBoundary = async <T>(
     request: FastifyRequest,
+    reply: FastifyReply,
     work: (principal: MetadataPrincipal, signal: AbortSignal) => Promise<T> | T,
   ) => {
     if (new URL(request.url, sessionService.options.origin).searchParams.has('token'))
@@ -80,16 +77,10 @@ export function registerMetadataOrganizationRoutes(
       cookieMutation(request, sessionService, credentials.token);
     }
     if (request.validationError) throw new ApiError(400, 'invalid_request');
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    request.raw.once('aborted', abort);
-    if (request.raw.destroyed) abort();
-    try {
+    return whileConnected(request, reply, async (signal) => {
       const principal = await verifyMetadataPrincipal(request, sessionService, ['metadata:read']);
-      return await work(principal, controller.signal);
-    } finally {
-      request.raw.off('aborted', abort);
-    }
+      return work(principal, signal);
+    });
   };
   app.post<{ Body: OrganizationStatusRequest }>(
     '/api/v1/metadata-organization/statuses',
@@ -101,8 +92,8 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.statuses },
       },
     },
-    (request) =>
-      statusBoundary(request, (principal, signal) => {
+    (request, reply) =>
+      statusBoundary(request, reply, (principal, signal) => {
         let body: OrganizationStatusRequest;
         try {
           body = decodeOrganizationStatusRequest(request.body);
@@ -122,9 +113,10 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.selection },
       },
     },
-    (request) =>
+    (request, reply) =>
       boundary(
         request,
+        reply,
         { json: true, scopes: ['metadata:read', 'collections:read'] },
         (principal, signal) => getService().selection(principal, request.body, signal),
       ),
@@ -139,9 +131,10 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.unorganizedSelection },
       },
     },
-    (request) =>
+    (request, reply) =>
       boundary(
         request,
+        reply,
         { json: true, scopes: ['metadata:read', 'media:organize'] },
         (principal, signal) => {
           let body: UnorganizedSelectionRequest;
@@ -167,9 +160,10 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.unorganizedSelection },
       },
     },
-    (request) =>
+    (request, reply) =>
       boundary(
         request,
+        reply,
         { json: false, scopes: ['metadata:read', 'media:organize'] },
         (principal, signal) =>
           getService().unorganizedSelectionPage(
@@ -193,9 +187,10 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.referenceSnapshot },
       },
     },
-    (request) =>
+    (request, reply) =>
       boundary(
         request,
+        reply,
         { json: true, scopes: ['collections:read', 'media:organize'] },
         (principal, signal) => getService().referenceSnapshot(principal, request.body, signal),
       ),
@@ -211,9 +206,10 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.referenceRestore },
       },
     },
-    (request) =>
+    (request, reply) =>
       boundary(
         request,
+        reply,
         { json: true, scopes: ['collections:read', 'media:organize'] },
         (principal, signal) => getService().restoreReferences(principal, request.body, signal),
       ),
@@ -227,8 +223,8 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.candidates },
       },
     },
-    (request) =>
-      boundary(request, { ...writeBoundary, json: false }, (principal) =>
+    (request, reply) =>
+      boundary(request, reply, { ...writeBoundary, json: false }, (principal) =>
         getService().candidateList(principal, request.query),
       ),
   );
@@ -242,8 +238,8 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.preview },
       },
     },
-    (request) =>
-      boundary(request, writeBoundary, (principal) =>
+    (request, reply) =>
+      boundary(request, reply, writeBoundary, (principal) =>
         getService().preview(principal, request.body),
       ),
   );
@@ -262,7 +258,7 @@ export function registerMetadataOrganizationRoutes(
       reply
         .code(202)
         .send(
-          await boundary(request, writeBoundary, (principal) =>
+          await boundary(request, reply, writeBoundary, (principal) =>
             getService().submit(principal, request.body),
           ),
         ),
@@ -282,7 +278,7 @@ export function registerMetadataOrganizationRoutes(
       reply
         .code(202)
         .send(
-          await boundary(request, writeBoundary, (principal) =>
+          await boundary(request, reply, writeBoundary, (principal) =>
             getService().adoptNoOp(principal, request.body),
           ),
         ),
@@ -297,8 +293,8 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.job },
       },
     },
-    (request) =>
-      boundary(request, { ...writeBoundary, json: false }, (principal) =>
+    (request, reply) =>
+      boundary(request, reply, { ...writeBoundary, json: false }, (principal) =>
         getService().detail(principal, request.params.id),
       ),
   );
@@ -317,7 +313,7 @@ export function registerMetadataOrganizationRoutes(
       reply
         .code(202)
         .send(
-          await boundary(request, writeBoundary, (principal) =>
+          await boundary(request, reply, writeBoundary, (principal) =>
             getService().retry(principal, request.params.id, request.body),
           ),
         ),
@@ -333,8 +329,8 @@ export function registerMetadataOrganizationRoutes(
         response: { 200: responses.job },
       },
     },
-    (request) =>
-      boundary(request, writeBoundary, (principal) =>
+    (request, reply) =>
+      boundary(request, reply, writeBoundary, (principal) =>
         getService().approveTargetReplacement(principal, request.params.id, request.body),
       ),
   );
