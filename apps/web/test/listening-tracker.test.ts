@@ -157,3 +157,16 @@ it('should retry event creation after a transient ID failure', async () => {
   expect(events).toHaveLength(1);
   expect(attempts).toBe(2);
 });
+
+/** Organizing moves a file, and gonic then knows the same song under another ID. */
+it('should keep the heard time and report the ID a moved song has now', async () => {
+  const c = await setup();
+  c.tracker.start('old', 60);
+  c.tracker.observe('playing', { time: 0, rate: 1 });
+  c.advance(20000);
+  c.tracker.observe('timeupdate', { time: 20, rate: 1 });
+  c.tracker.follow('new');
+  c.advance(10000);
+  c.tracker.observe('timeupdate', { time: 30, rate: 1 });
+  expect(c.events).toMatchObject([{ songId: 'new', listenedMs: 30000 }]);
+});

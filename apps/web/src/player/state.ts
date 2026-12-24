@@ -30,7 +30,7 @@ export const initialPlayerState: PlayerState = {
 
 export type PlayerAction =
   | { type: 'queue'; queue: PlayerQueue; status?: PlaybackStatus }
-  | { type: 'refreshMetadata'; songs: readonly MusicEntry[] }
+  | { type: 'refreshSong'; id: string; song: MusicEntry }
   | { type: 'loading' }
   | { type: 'playing' }
   | { type: 'pause' }
@@ -49,9 +49,9 @@ function finite(value: number, fallback = 0): number {
 
 export function reducePlayerState(state: PlayerState, action: PlayerAction): PlayerState {
   switch (action.type) {
-    case 'refreshMetadata': {
+    case 'refreshSong': {
       if (!state.queue) return state;
-      const queue = refreshQueue(state.queue, action.songs);
+      const queue = refreshQueue(state.queue, action.id, action.song);
       if (queue === state.queue) return state;
       return { ...state, queue, current: currentSong(queue) };
     }

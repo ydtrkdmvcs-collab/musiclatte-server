@@ -26,6 +26,7 @@ import { SelectionBar } from '../../selection/components/SelectionBar';
 import { selectionScopeKey } from '../../selection/model';
 import { FavoriteAction } from '../../favorites/components/FavoriteAction';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
+import { useSongChanges } from '../../metadata/song-freshness';
 import { useMetadataSelectionRebase } from '../../metadata/selection';
 import styles from './Playlist.module.css';
 import { useInvalidateAccountSummary } from '../../account/AccountSummaryProvider';
@@ -80,18 +81,12 @@ export function PlaylistDetailPage({
     loading: boolean;
   }>({ key: id, loading: true });
   const copy = messages[locale];
-  const metadataKey = JSON.stringify(
-    state.playlist?.entries.flatMap(({ song }) =>
-      metadata.state.trackVersions.has(song.id)
-        ? [[song.id, metadata.state.trackVersions.get(song.id)]]
-        : [],
-    ) ?? [],
-  );
+  const changes = useSongChanges(state.playlist?.entries.map((entry) => entry.song.id) ?? []);
   const completedRead = useRef<readonly unknown[] | undefined>(undefined);
 
   useEffect(() => {
     if (mutation) return;
-    const requestKey = [attempt, client, id, metadataKey, metadata.client];
+    const requestKey = [attempt, client, id, changes, metadata.client];
     if (completedRead.current?.every((value, index) => value === requestKey[index])) return;
     let current = true;
     const controller = new AbortController();
@@ -118,12 +113,13 @@ export function PlaylistDetailPage({
       current = false;
       controller.abort();
     };
-  }, [attempt, client, id, metadataKey, metadata.client, mutation]);
+  }, [attempt, client, id, changes, metadata.client, mutation]);
 
   const playlist = state.key === id ? state.playlist : undefined;
   const error = state.key === id ? state.error : undefined;
   const loading = state.key !== id || state.loading;
-  const source = playlist ? `playlist:${playlist.id}@${playlist.revision}` : '';
+  // Not the revision: it changes when a song moves, and the line that plays stays the same.
+  const source = playlist ? `playlist:${playlist.id}` : '';
   const songs = playlist?.entries.map((entry) => entry.song) ?? [];
   const canManage = Boolean(playlist?.editable && canWrite);
   const selectionKey = playlist

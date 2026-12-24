@@ -227,7 +227,6 @@ describe('recent route', () => {
       resolve('apps/web/src/pages/music/RecentDownloads.module.css'),
       'utf8',
     );
-    expect(source).toContain("const source = `recent:${data?.asOf ?? ''}`");
     expect(source).not.toContain("copy['recent.snapshot']");
     expect(css).toMatch(/\.period > div:not\(\.periodField\)\s*\{[^}]*flex:\s*0 1 clamp\(/);
     expect(css).not.toMatch(/\.period\[data-custom='true'\]\s*\{[^}]*grid-column/);

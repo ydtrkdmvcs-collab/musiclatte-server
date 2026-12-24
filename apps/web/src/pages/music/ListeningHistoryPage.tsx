@@ -11,7 +11,7 @@ import {
   useSongView,
 } from '../../music/components/SongView';
 import { createMusicClient } from '../../music/client';
-import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
+import { useFreshSongs } from '../../metadata/song-freshness';
 import { usePlayer } from '../../player/PlayerProvider';
 import {
   createListeningReader,
@@ -43,7 +43,6 @@ export function ListeningHistoryPage({
   const [songView, setSongView] = useSongView();
   const copy = messages[locale];
   const player = usePlayer();
-  const metadata = useMetadataSync();
   const reader = useMemo(() => createListeningReader(fetcher, apiOrigin), [fetcher, apiOrigin]);
   const music = useMemo(() => createMusicClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const [preset, setPreset] = useState<'all' | '7' | '30'>('all');
@@ -91,28 +90,12 @@ export function ListeningHistoryPage({
     window.addEventListener('musiclatte:listening-recorded', updated);
     return () => window.removeEventListener('musiclatte:listening-recorded', updated);
   }, []);
-  const versions = JSON.stringify(
-    [...new Set(rows.map((row) => row.songId))].flatMap((id) =>
-      metadata.state.trackVersions.has(id) ? [[id, metadata.state.trackVersions.get(id)]] : [],
-    ),
-  );
-  useEffect(() => {
-    const abort = new AbortController();
-    void Promise.all(
-      (JSON.parse(versions) as [string, number][]).map(async ([id]) => {
-        try {
-          const song = await music.song(id, abort.signal);
-          if (!abort.signal.aborted)
-            setRows((previous) =>
-              previous.map((row) => (row.songId === id ? { ...row, song } : row)),
-            );
-        } catch {
-          // The row keeps what it already shows.
-        }
-      }),
-    );
-    return () => abort.abort();
-  }, [versions, music]);
+  useFreshSongs({
+    ids: rows.map((row) => row.songId),
+    music,
+    apply: (id, song) =>
+      setRows((previous) => previous.map((row) => (row.songId === id ? { ...row, song } : row))),
+  });
   async function more() {
     if (!cursor || moreLoading) return;
     setMoreLoading(true);

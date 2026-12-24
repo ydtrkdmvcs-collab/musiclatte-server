@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { createFavoritesClient } from './client';
 import { useMetadataSync } from '../metadata/MetadataSyncProvider';
+import { useSongChanges } from '../metadata/song-freshness';
 import { createFavoritesStore, type FavoritesStore } from './state';
 import { useInvalidateAccountSummary } from '../account/AccountSummaryProvider';
 
@@ -43,18 +44,12 @@ export function FavoritesProvider({
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const metadata = useMetadataSync();
   const previousClient = useRef(metadata.client);
-  const metadataKey = JSON.stringify(
-    state.songs.flatMap((song) =>
-      metadata.state.trackVersions.has(song.id)
-        ? [[song.id, metadata.state.trackVersions.get(song.id)]]
-        : [],
-    ),
-  );
+  const changes = useSongChanges(state.songs.map((song) => song.id));
   useEffect(() => {
     const changedScope = previousClient.current !== metadata.client;
     previousClient.current = metadata.client;
-    if (metadataKey !== '[]' || changedScope) void store.refresh();
-  }, [metadataKey, metadata.client, store]);
+    if (changes || changedScope) void store.refresh();
+  }, [changes, metadata.client, store]);
 
   useEffect(() => {
     void store.setScope({ accountId, csrfToken, enabled });

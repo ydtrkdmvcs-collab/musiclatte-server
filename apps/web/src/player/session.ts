@@ -54,6 +54,7 @@ export interface PlaybackAdapters {
   fetchRandom(signal: AbortSignal): Promise<readonly MusicEntry[]>;
   listening: {
     start(songId: string, duration?: number): void;
+    follow(songId: string): void;
     observe(type: string, sample: ListeningSample): void;
   };
 }
@@ -69,6 +70,8 @@ type QualityNotice = Omit<QualityState, 'active'>;
 
 /** What the audio element holds. An offset source starts `offset` seconds into the song. */
 interface Source {
+  /** The ID the stream was opened with. The current song has another one after it moved. */
+  songId: string | null;
   plan: PlaybackPlan | null;
   offset: number;
   ready: boolean;
@@ -90,6 +93,7 @@ interface Choice {
   play: boolean;
 }
 interface WaitingChoice extends Choice {
+  quality: PlaybackQuality;
   request: AbortController;
   notice: QualityNotice;
 }
@@ -109,6 +113,7 @@ const quiet: QualityNotice = {
 };
 const resolving: QualityNotice = { ...quiet, resolving: true };
 const emptySource = (): Source => ({
+  songId: null,
   plan: null,
   offset: 0,
   ready: true,
@@ -204,6 +209,7 @@ export function createPlaybackSession({
     const usesOffset = plan?.seekMode === 'offset';
     const offset = usesOffset ? offsetTarget(position, plan.durationSeconds!) : 0;
     source = {
+      songId: song.id,
       plan,
       offset,
       ready: false,
@@ -216,11 +222,12 @@ export function createPlaybackSession({
       // The plan was read from the catalog just now; the queue may hold an older length.
       listening.start(song.id, plan?.durationSeconds ?? song.duration);
     }
-    const route = plan
-      ? usesOffset && position > 0
-        ? mediaRoutes.songStream(song.id, plan.effectiveQuality, offset)
-        : plan.streamPath
-      : mediaRoutes.songStream(song.id);
+    // A plan names the stream of the ID it was made for, and the song may have moved since.
+    const route = mediaRoutes.songStream(
+      song.id,
+      plan?.effectiveQuality,
+      usesOffset && position > 0 ? offset : undefined,
+    );
     audio.src = mediaUrl(route);
     audio.load();
     try {
@@ -265,6 +272,7 @@ export function createPlaybackSession({
     }
     const own: WaitingChoice = {
       ...choice,
+      quality,
       request: new AbortController(),
       notice: resolving,
     };
@@ -425,8 +433,22 @@ export function createPlaybackSession({
     commit({ type: 'ended' });
   }
 
+  /** The old stream ends with the old ID; the same listening occurrence goes on from here. */
+  function followMove() {
+    const { current, currentTime } = snapshot.state;
+    load(current!, source.plan, currentTime, { play: source.play });
+  }
+  const streamMoved = () =>
+    source.songId !== null &&
+    snapshot.state.current !== null &&
+    source.songId !== snapshot.state.current.id;
+
   /** A failed stream may have lost its economy source; a fresh plan says why. */
   function failed() {
+    if (streamMoved()) {
+      followMove();
+      return;
+    }
     const failedSource = source;
     const { plan } = failedSource;
     if (plan?.effectiveQuality === 'economy')
@@ -594,6 +616,10 @@ export function createPlaybackSession({
         return;
       }
       source.play = true;
+      if (streamMoved()) {
+        followMove();
+        return;
+      }
       commit({ type: 'loading' });
       if (status === 'error' && source.plan) {
         load(current, source.plan, currentTime, { play: true });
@@ -643,10 +669,16 @@ export function createPlaybackSession({
       edit((queue) => setRepeat(queue, repeat));
     },
 
-    refreshMetadata(songs: readonly MusicEntry[]): void {
+    /** `id` is the one the queue holds; a song that moved arrives with its new ID. */
+    refreshSong(id: string, song: MusicEntry): void {
+      const chosen = waiting ? currentSong(queueOf(waiting))?.id : undefined;
       if (waiting && 'queue' in waiting.target)
-        waiting.target = { queue: refreshQueue(waiting.target.queue, songs) };
-      commit({ type: 'refreshMetadata', songs });
+        waiting.target = { queue: refreshQueue(waiting.target.queue, id, song) };
+      const heard = snapshot.state.current?.id;
+      commit({ type: 'refreshSong', id, song });
+      if (song.id === id) return;
+      if (heard === id) listening.follow(song.id);
+      if (waiting?.notice.resolving && chosen === id) begin(waiting, waiting.quality);
     },
   };
 }

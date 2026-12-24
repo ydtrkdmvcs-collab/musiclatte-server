@@ -109,8 +109,8 @@ export function MusicPage({
           ...[...metadata.state.latest.values()]
             .filter(
               (change) =>
-                change.reflection === 'verified' &&
-                change.oldTrackId === change.newTrackId &&
+                (change.identityResolution === 'replacement_verified' ||
+                  (change.reflection === 'verified' && change.oldTrackId === change.newTrackId)) &&
                 (route.kind === 'album'
                   ? change.relatedIds.albumIds
                   : change.relatedIds.artistIds

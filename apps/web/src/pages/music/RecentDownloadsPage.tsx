@@ -26,9 +26,13 @@ import { SelectionBar } from '../../selection/components/SelectionBar';
 import { useSelection } from '../../selection/SelectionProvider';
 import { selectionScopeKey } from '../../selection/model';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
+import { useSongChanges } from '../../metadata/song-freshness';
 import fields from '../../design/components/TextField.module.css';
 import styles from './RecentDownloads.module.css';
 import { MusicSectionNav, type MusicSectionAvailability } from './MusicSectionNav';
+
+/** Reading the list again does not make it another list; a line also has its song and position. */
+const source = 'recent';
 
 type RequestKind = 'initial' | 'refresh' | 'period' | 'more' | 'metadata';
 export function RecentDownloadsPage({
@@ -58,7 +62,7 @@ export function RecentDownloadsPage({
   const copy = messages[locale];
   const player = usePlayer();
   const metadata = useMetadataSync();
-  const metadataRequested = useRef('');
+  const changesRead = useRef(0);
   const selection = useSelection();
   const client = useMemo(() => createRecentClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const [data, setData] = useState<RecentDownloadResponse>();
@@ -212,26 +216,13 @@ export function RecentDownloadsPage({
       moreTarget.current?.scrollIntoView?.({ block: 'end' });
   }, [data]);
   const songs = data?.items.flatMap((item) => (item.state === 'ready' ? [item.song] : [])) ?? [];
-  const metadataKey = JSON.stringify(
-    songs.flatMap((song) =>
-      metadata.state.trackVersions.has(song.id)
-        ? [[song.id, metadata.state.trackVersions.get(song.id)]]
-        : [],
-    ),
-  );
+  const changes = useSongChanges(songs.map((song) => song.id));
   useEffect(() => {
-    if (
-      loading ||
-      unavailable ||
-      !data ||
-      metadataKey === '[]' ||
-      metadataRequested.current === metadataKey
-    )
-      return;
-    metadataRequested.current = metadataKey;
+    // A change that arrives while the list is being read waits for that reading to end.
+    if (loading || unavailable || !data || !changes || changesRead.current === changes) return;
+    changesRead.current = changes;
     void requestRef.current('metadata');
-  }, [metadataKey, loading, unavailable, data]);
-  const source = `recent:${data?.asOf ?? ''}`;
+  }, [changes, loading, unavailable, data]);
   const date = (value: string) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
       new Date(value),

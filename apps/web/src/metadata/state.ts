@@ -7,7 +7,10 @@ export interface MetadataSyncState {
   statusVersion: number;
   latest: ReadonlyMap<string, MetadataChange>;
   coverVersions: ReadonlyMap<string, string>;
+  /** The `version` at which each song last changed. */
   trackVersions: ReadonlyMap<string, number>;
+  /** Songs that gonic now knows under another ID, from every earlier ID to the present one. */
+  movedTracks: ReadonlyMap<string, string>;
 }
 export const initialMetadataState: MetadataSyncState = {
   version: 0,
@@ -15,6 +18,7 @@ export const initialMetadataState: MetadataSyncState = {
   latest: new Map(),
   coverVersions: new Map(),
   trackVersions: new Map(),
+  movedTracks: new Map(),
 };
 export function applyMetadataChanges(
   state: MetadataSyncState,
@@ -23,6 +27,7 @@ export function applyMetadataChanges(
   const latest = new Map(state.latest);
   const covers = new Map(state.coverVersions);
   const tracks = new Map(state.trackVersions);
+  const moved = new Map(state.movedTracks);
   let statusChanged = false;
   let verifiedChanged = false;
   for (const change of page.changes) {
@@ -30,16 +35,33 @@ export function applyMetadataChanges(
     if (previous && previous.sequence >= change.sequence) continue;
     latest.set(change.oldTrackId, change);
     statusChanged = true;
+    // After a move only the feed's explicit confirmation ties the new ID to the old one.
+    const settled =
+      change.identityResolution === 'replacement_verified' ||
+      (change.reflection === 'verified' && change.oldTrackId === change.newTrackId);
     if (
-      change.reflection !== 'verified' ||
-      change.oldTrackId !== change.newTrackId ||
-      (previous?.reflection === 'verified' && previous.newRevision === change.newRevision)
+      !settled ||
+      (previous?.newTrackId === change.newTrackId &&
+        previous.identityResolution === change.identityResolution &&
+        previous.reflection === change.reflection &&
+        previous.newRevision === change.newRevision)
     )
       continue;
     verifiedChanged = true;
-    for (const id of new Set([change.newTrackId, ...change.relatedIds.trackIds]))
-      tracks.set(id, change.sequence);
-    for (const id of change.relatedIds.coverIds) covers.set(id, change.coverGeneration);
+    // The last confirmed ID: the feed announces a move before it confirms it.
+    const before = moved.get(change.oldTrackId) ?? change.oldTrackId;
+    const earlier = new Set([
+      change.oldTrackId,
+      before,
+      ...[...moved].filter(([, current]) => current === before).map(([id]) => id),
+    ]);
+    earlier.delete(change.newTrackId);
+    moved.delete(change.newTrackId);
+    for (const id of earlier) moved.set(id, change.newTrackId);
+    for (const id of [change.newTrackId, ...earlier, ...change.relatedIds.trackIds])
+      tracks.set(id, state.version + 1);
+    if (change.reflection === 'verified')
+      for (const id of change.relatedIds.coverIds) covers.set(id, change.coverGeneration);
   }
   return statusChanged
     ? {
@@ -48,6 +70,7 @@ export function applyMetadataChanges(
         latest,
         coverVersions: covers,
         trackVersions: tracks,
+        movedTracks: moved,
       }
     : state;
 }

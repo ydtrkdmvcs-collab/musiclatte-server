@@ -48,7 +48,10 @@ export function SongRow({
       current?.id === presentation.song.id &&
       (source === undefined ||
         (queue?.source === source &&
-          (position === undefined || queue.order[queue.position] === position))),
+          // Lines move when the list changes, so the place only tells copies of one song apart.
+          (position === undefined ||
+            queue.order[queue.position] === position ||
+            songs.filter(({ id }) => id === presentation.song.id).length === 1))),
     playbackStatus: status,
     onPause: player.pause,
     onResume: player.resume,

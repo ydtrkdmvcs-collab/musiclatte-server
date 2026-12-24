@@ -123,8 +123,9 @@ describe('metadata synchronization state', () => {
       status: 'playing',
     };
     const action = {
-      type: 'refreshMetadata',
-      songs: [{ ...one, title: 'After', artist: undefined, coverArt: 'new-cover', duration: 999 }],
+      type: 'refreshSong',
+      id: one.id,
+      song: { ...one, title: 'After', artist: undefined, coverArt: 'new-cover', duration: 999 },
     } as unknown as PlayerAction;
     const next = reducePlayerState(state, action);
     expect(next?.current?.title).toBe('After');
@@ -173,5 +174,58 @@ describe('metadata synchronization state', () => {
     expect(conflict.version).toBe(1);
     expect(conflict.coverVersions.get('cover')).toBe('revision-1');
     expect(conflict.trackVersions.has('replacement')).toBe(false);
+  });
+
+  /** Only the feed's explicit confirmation lets a song continue under another ID. */
+  it('should follow a confirmed move, also through a second one', async () => {
+    const { initialMetadataState, applyMetadataChanges } = await makeSUT();
+    const moved = (sequence: number, newTrackId: string, resolution: string) =>
+      page([
+        {
+          ...change,
+          sequence,
+          newTrackId,
+          identityResolution: resolution,
+          reflection: 'reflection_mismatch',
+        } as MetadataChange,
+      ]);
+    const waiting = applyMetadataChanges(
+      initialMetadataState,
+      moved(1, 'two', 'replacement_pending'),
+    );
+    expect([waiting.version, waiting.movedTracks.size]).toEqual([0, 0]);
+    const first = applyMetadataChanges(waiting, moved(2, 'two', 'replacement_verified'));
+    expect(first.version).toBe(1);
+    expect([...first.movedTracks]).toEqual([['one', 'two']]);
+    expect(first.trackVersions.get('one')).toBe(1);
+    // The feed announces every move before it confirms it.
+    const again = applyMetadataChanges(first, moved(3, 'three', 'replacement_pending'));
+    expect(Object.fromEntries(again.movedTracks)).toEqual({ one: 'two' });
+    const second = applyMetadataChanges(again, moved(4, 'three', 'replacement_verified'));
+    expect(Object.fromEntries(second.movedTracks)).toEqual({ one: 'three', two: 'three' });
+    expect(second.trackVersions.get('two')).toBe(2);
+    expect(applyMetadataChanges(second, moved(4, 'three', 'replacement_verified'))).toBe(second);
+    const back = applyMetadataChanges(second, page([{ ...change, sequence: 5 }]));
+    expect(Object.fromEntries(back.movedTracks)).toEqual({ two: 'one', three: 'one' });
+  });
+
+  it('should follow a move that the feed reports from the middle of a chain', async () => {
+    const { initialMetadataState, applyMetadataChanges } = await makeSUT();
+    const move = (sequence: number, oldTrackId: string, newTrackId: string) =>
+      page([
+        {
+          ...change,
+          sequence,
+          oldTrackId,
+          newTrackId,
+          identityResolution: 'replacement_verified',
+        } as MetadataChange,
+      ]);
+    const state = applyMetadataChanges(
+      applyMetadataChanges(initialMetadataState, move(1, 'one', 'two')),
+      move(2, 'two', 'three'),
+    );
+    expect(Object.fromEntries(state.movedTracks)).toEqual({ one: 'three', two: 'three' });
+    expect(state.trackVersions.get('one')).toBe(2);
   });
 });

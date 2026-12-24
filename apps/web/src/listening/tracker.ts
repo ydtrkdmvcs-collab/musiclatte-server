@@ -102,6 +102,10 @@ export function createListeningTracker({
       resumeAfterSeek = false;
       previous = null;
     },
+    /** The song that is heard has another ID now; what was heard of it still counts. */
+    follow(songId: string) {
+      if (current) current.songId = songId;
+    },
     clear() {
       current = null;
       active = false;

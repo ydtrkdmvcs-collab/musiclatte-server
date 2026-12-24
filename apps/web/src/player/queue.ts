@@ -127,14 +127,16 @@ export function placeNext(queue: PlayerQueue, item: number): PlayerQueue {
   };
 }
 
-/** Updates descriptive fields only; the same queue is returned when nothing changed. */
-export function refreshQueue(queue: PlayerQueue, songs: readonly MusicEntry[]): PlayerQueue {
-  const updated = new Map(songs.filter((song) => !song.isDir).map((song) => [song.id, song]));
+/**
+ * Updates what describes a song and, when it moved, its ID. Occurrences, order and position stay;
+ * the same queue is returned when nothing changed.
+ */
+export function refreshQueue(queue: PlayerQueue, id: string, fresh: MusicEntry): PlayerQueue {
+  if (fresh.isDir) return queue;
   let changed = false;
   const items = queue.items.map((song) => {
-    const fresh = updated.get(song.id);
-    if (!fresh) return song;
-    const next = { ...song };
+    if (song.id !== id) return song;
+    const next = { ...song, id: fresh.id };
     for (const key of [
       'title',
       'artist',

@@ -94,7 +94,7 @@ function setup(quality?: PlaybackQuality) {
   const audio = new AudioFixture();
   const plans: (Held<PlaybackPlan> & { id: string; quality: PlaybackQuality })[] = [];
   const randoms: Held<MusicEntry[]>[] = [];
-  const listening = { start: vi.fn(), observe: vi.fn() };
+  const listening = { start: vi.fn(), follow: vi.fn(), observe: vi.fn() };
   const session = createPlaybackSession({
     audio,
     mediaUrl: (route) => route,
@@ -351,7 +351,7 @@ describe('changes made while a song is loading survive', () => {
     const sut = setup('economy');
     await sut.startPlaying();
     sut.activate('two');
-    sut.session.refreshMetadata([{ ...song('two'), title: 'Corrected' }]);
+    sut.session.refreshSong('two', { ...song('two'), title: 'Corrected' });
     await sut.plans[1]!.answer();
 
     expect(sut.state().current?.title).toBe('Corrected');
@@ -678,5 +678,86 @@ describe('documented behaviour', () => {
     expect(sut.audio.src).toBe('');
     expect(sut.audio.paused).toBe(true);
     expect(sut.audio.play).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Organizing moves the file, and gonic then knows the same song only under another ID. */
+describe('a song that moved while it is in the queue', () => {
+  const moved = { ...song('moved'), title: 'one' };
+
+  it('should go on playing and stay the current song', async () => {
+    const sut = setup();
+    await sut.startPlaying();
+    const { src } = sut.audio;
+    sut.session.refreshSong('one', moved);
+    expect(sut.state()).toMatchObject({ status: 'playing', currentTime: 1 });
+    expect(sut.state().current?.id).toBe('moved');
+    expect(sut.queueIds()).toEqual(['moved', 'two', 'three', 'four']);
+    expect(sut.audio.src).toBe(src);
+    expect(sut.audio.load).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, 'original', 'economy'] as const)(
+    'should resume from the same position with quality %s',
+    async (quality) => {
+      const sut = setup(quality);
+      await sut.startPlaying();
+      const position = sut.state().currentTime;
+      sut.session.pause();
+      sut.session.refreshSong('one', moved);
+      sut.session.resume();
+      expect(sut.audio.src).toContain('/songs/moved/stream');
+      expect(sut.state().currentTime).toBe(position);
+      expect(sut.listening.start).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('should continue when the old stream breaks', async () => {
+    const sut = setup();
+    await sut.startPlaying();
+    sut.audio.playTo(42);
+    sut.session.refreshSong('one', moved);
+    sut.audio.emit('error');
+    expect(sut.audio.src).toContain('/songs/moved/stream');
+    expect(sut.state()).toMatchObject({ status: 'loading', currentTime: 42, error: null });
+    sut.audio.emit('error');
+    expect(sut.state().status).toBe('error');
+    expect(sut.audio.load).toHaveBeenCalledTimes(2);
+  });
+
+  /** The news may come much later, for example when a hidden tab is opened again. */
+  it('should leave a broken song to the listener and then continue where it stopped', async () => {
+    const sut = setup();
+    await sut.startPlaying();
+    sut.audio.playTo(42);
+    sut.audio.emit('error');
+    sut.audio.play.mockClear();
+    sut.session.refreshSong('one', moved);
+    expect(sut.state().status).toBe('error');
+    expect(sut.audio.play).not.toHaveBeenCalled();
+    sut.session.resume();
+    expect(sut.audio.src).toContain('/songs/moved/stream');
+    expect(sut.state()).toMatchObject({ status: 'loading', currentTime: 42 });
+  });
+
+  it('should record the listening under the new ID', async () => {
+    const sut = setup();
+    await sut.startPlaying();
+    sut.session.refreshSong('two', { ...song('two'), id: 'other' });
+    expect(sut.listening.follow).not.toHaveBeenCalled();
+    sut.session.refreshSong('one', moved);
+    expect(sut.listening.follow.mock.calls).toEqual([['moved']]);
+  });
+
+  it('should ask again for the plan of a chosen song that moves while it loads', async () => {
+    const sut = setup('economy');
+    await sut.startPlaying();
+    sut.activate('two');
+    sut.session.refreshSong('two', { ...song('two'), id: 'moved' });
+    expect(sut.plans[1]!.signal.aborted).toBe(true);
+    await sut.plans[2]!.answer();
+    expect(sut.plans[2]!.id).toBe('moved');
+    expect(sut.audio.src).toContain('/songs/moved/stream');
+    expect(sut.state().current?.id).toBe('moved');
   });
 });

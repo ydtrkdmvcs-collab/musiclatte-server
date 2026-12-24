@@ -3,7 +3,7 @@ import { decodeMixInput, type MusicEntry, type SavedMix } from '@musiclatte/cont
 import { createMixClient } from '../../mixes/client';
 import { createMusicClient } from '../../music/client';
 import { navigateMusic } from '../../music/navigation';
-import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
+import { useFreshSongs } from '../../metadata/song-freshness';
 import { usePlayer } from '../../player/PlayerProvider';
 import { SongRow } from '../../music/components/SongRow';
 import { SongList, SongViewToggle, songLayout, useSongView } from '../../music/components/SongView';
@@ -39,7 +39,6 @@ export function MixesPage({
   const [songView, setSongView] = useSongView();
   const copy = messages[locale];
   const player = usePlayer();
-  const metadata = useMetadataSync();
   const client = useMemo(
     () => createMixClient(fetcher, apiOrigin, csrfToken),
     [fetcher, apiOrigin, csrfToken],
@@ -129,31 +128,12 @@ export function MixesPage({
     }
     wasUnavailable.current = unavailable;
   }, [unavailable]);
-  const refreshKey = JSON.stringify(
-    (songs ?? []).flatMap((song) =>
-      metadata.state.trackVersions.has(song.id)
-        ? [[song.id, metadata.state.trackVersions.get(song.id)]]
-        : [],
-    ),
-  );
-  useEffect(() => {
-    const abort = new AbortController();
-    const ids = (JSON.parse(refreshKey) as [string, number][]).map(([songId]) => songId);
-    void Promise.all(
-      ids.map(async (songId) => {
-        try {
-          const fresh = await music.song(songId, abort.signal);
-          if (!abort.signal.aborted)
-            setSongs(
-              (previous) => previous?.map((song) => (song.id === fresh.id ? fresh : song)) ?? null,
-            );
-        } catch {
-          // The row keeps what it already shows.
-        }
-      }),
-    );
-    return () => abort.abort();
-  }, [refreshKey, music]);
+  useFreshSongs({
+    ids: (songs ?? []).map((song) => song.id),
+    music,
+    apply: (songId, fresh) =>
+      setSongs((previous) => previous?.map((song) => (song.id === songId ? fresh : song)) ?? null),
+  });
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (busy) return;
     setBusy(true);

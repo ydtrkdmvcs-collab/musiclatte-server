@@ -82,6 +82,7 @@ function PlayerProbe() {
       </button>
       <output data-testid="title">{player.state.current?.title}</output>
       <output data-testid="cover">{player.coverUrl('cover')}</output>
+      <output data-testid="ids">{player.state.queue?.items.map((item) => item.id).join()}</output>
       <output data-testid="order">{JSON.stringify(player.state.queue?.order)}</output>
     </>
   );
@@ -727,6 +728,224 @@ describe('metadata player integration', () => {
     expect(audio.volume).toBe(0.4);
     expect(audio.load).toHaveBeenCalledTimes(1);
     expect(audio.play).toHaveBeenCalledTimes(1);
+  });
+  it('should keep a moved song playing under its new ID', async () => {
+    let published = false;
+    const audio = new AudioFixture();
+    const reads: string[] = [];
+    const moved = {
+      ...page.changes[0]!,
+      newTrackId: 'moved',
+      identityResolution: 'replacement_verified',
+      reflectedAt: null,
+      reflection: 'reflection_mismatch',
+    };
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/metadata-changes'))
+        return Response.json({ ...page, changes: published ? [moved] : [] });
+      reads.push(url);
+      return Response.json({ schemaVersion: 1, song: { ...song, id: 'moved' } });
+    };
+    render(
+      <MetadataSyncProvider
+        scope="instance:user:policy"
+        enabled
+        fetcher={fetcher}
+        apiOrigin=""
+        csrfToken="synthetic-csrf"
+      >
+        <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => audio}>
+          <PlayerProbe />
+        </PlayerProvider>
+      </MetadataSyncProvider>,
+    );
+    await tick();
+    fireEvent.click(screen.getByText('Activate'));
+    const { src } = audio;
+    published = true;
+    await tick(3000);
+    await tick(6000);
+    expect(screen.getByTestId('ids').textContent).toBe('moved,two,moved');
+    expect(reads.filter((url) => url.includes('/moved'))).toHaveLength(1);
+    expect(audio.src).toBe(src);
+    expect(audio.load).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** The server can only record a listening under an ID that gonic still knows. */
+it('records the listening of a song that moved while it played under its new ID', async () => {
+  let published = false;
+  const audio = new AudioFixture();
+  const recorded: unknown[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes('/metadata-changes'))
+      return Response.json({
+        ...page,
+        changes: published
+          ? [
+              {
+                ...page.changes[0]!,
+                newTrackId: 'moved',
+                identityResolution: 'replacement_verified',
+              },
+            ]
+          : [],
+      });
+    if (url.includes('/listening/events')) {
+      recorded.push(JSON.parse(String(init?.body)).songId);
+      return Response.json({ schemaVersion: 1, delivery: { status: 'submitted' } });
+    }
+    return Response.json({ schemaVersion: 1, song: { ...song, id: 'moved' } });
+  };
+  render(
+    <MetadataSyncProvider
+      scope="instance:user:policy"
+      enabled
+      fetcher={fetcher}
+      apiOrigin=""
+      csrfToken="synthetic-csrf"
+    >
+      <PlayerProvider
+        fetcher={fetcher}
+        apiOrigin=""
+        audioFactory={() => audio}
+        listening={{ enabled: true, scope: 'account', csrfToken: 'synthetic-csrf' }}
+      >
+        <PlayerProbe />
+      </PlayerProvider>
+    </MetadataSyncProvider>,
+  );
+  await tick();
+  fireEvent.click(screen.getByText('Activate'));
+  await act(async () => void audio.dispatchEvent(new Event('playing')));
+  published = true;
+  await tick(3000);
+  await tick(120_000);
+  audio.currentTime = 120;
+  await act(async () => void audio.dispatchEvent(new Event('timeupdate')));
+  expect(recorded).toEqual(['moved']);
+});
+
+/** A list reads itself again after a move, and the line that plays must stay marked. */
+describe('the playing line of a list whose song moves', () => {
+  const move = {
+    ...page.changes[0]!,
+    newTrackId: 'moved',
+    identityResolution: 'replacement_verified',
+  };
+
+  it.each([
+    ['/music/favorites', false],
+    ['/music/recent', false],
+    ['/music/recent', true],
+    ['/playlists/list', false],
+  ])('stays on %s, with another download above it: %s', async (path, downloaded) => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    localStorage.setItem('musiclatte.locale', 'en');
+    window.history.replaceState(null, '', path);
+    let published = false;
+    const audio = new AudioFixture();
+    const available = { supported: true, permission: 'allowed', availability: 'available' };
+    const answer = (route: string, shown: MusicEntry): unknown => {
+      if (route.endsWith('/session'))
+        return {
+          authScheme: 'cookie',
+          username: 'demo-user',
+          expiresAt: Date.now() + 3_600_000,
+          csrfToken: 'synthetic-csrf',
+        };
+      if (route.endsWith('/capabilities'))
+        return {
+          instanceId: 'instance',
+          revision: 'policy',
+          features: Object.fromEntries(
+            [
+              'music.browse',
+              'music.stream',
+              'favorites.songs',
+              'playlists.read',
+              'library.recentDownloads',
+              'metadata.write',
+            ].map((feature) => [feature, available]),
+          ),
+        };
+      if (route.endsWith('/favorites/songs')) return { songs: [shown] };
+      if (route.includes('/music/songs/')) return { song: shown };
+      // The server signs the revision over the song IDs, and `asOf` is the time of the reading.
+      if (route.endsWith('/playlists/list'))
+        return {
+          playlist: {
+            id: 'list',
+            name: 'List',
+            owner: 'demo-user',
+            songCount: 1,
+            created: '2026-09-07T12:00:00Z',
+            changed: '2026-09-07T12:00:00Z',
+            duration: 180,
+            public: false,
+            editable: false,
+            coverState: 'fallback',
+            revision: `revision-${shown.id}`,
+            entries: [{ position: 0, song: shown }],
+          },
+        };
+      if (route.endsWith('/recent-downloads'))
+        return {
+          filter: { from: '2026-09-01T00:00:00.000Z', to: '2026-09-07T12:00:00.000Z' },
+          asOf: published ? '2026-09-07T12:05:00.000Z' : '2026-09-07T12:00:00.000Z',
+          items: [
+            ...(published && downloaded
+              ? [
+                  {
+                    eventId: 'newer',
+                    downloadCompletedAt: '2026-09-07T11:00:00.000Z',
+                    registeredAt: '2026-09-07T11:01:00.000Z',
+                    state: 'ready',
+                    song: { id: 'newer', title: 'Newer', isDir: false },
+                  },
+                ]
+              : []),
+            {
+              eventId: 'event',
+              downloadCompletedAt: '2026-09-07T10:00:00.000Z',
+              registeredAt: '2026-09-07T10:01:00.000Z',
+              state: 'ready',
+              song: shown,
+            },
+          ],
+          nextCursor: null,
+        };
+      return undefined;
+    };
+    const reads: string[] = [];
+    const fetcher: typeof fetch = async (input) => {
+      const route = new URL(String(input), 'http://localhost').pathname;
+      if (route.endsWith('/metadata-changes'))
+        return Response.json({ ...page, changes: published ? [move] : [] });
+      if (published) reads.push(route);
+      const body = answer(route, published ? { ...song, id: 'moved' } : song);
+      return body
+        ? Response.json({ schemaVersion: 1, ...body })
+        : Response.json({ code: 'not_found' }, { status: 404 });
+    };
+    render(<Router fetcher={fetcher} audioFactory={() => audio} />);
+    await tick();
+    await tick();
+    const marks = () =>
+      [...document.querySelectorAll('main li button')]
+        .map((button) => button.getAttribute('aria-label') ?? '')
+        .filter((label) => /^(Play|Pause) Before/.test(label));
+    expect(marks()).toEqual(['Play Before']);
+    fireEvent.click(document.querySelector('main li button[aria-label="Play Before"]')!);
+    await act(async () => void audio.dispatchEvent(new Event('playing')));
+    expect(marks()).toEqual(['Pause Before']);
+    published = true;
+    await tick(3000);
+    await tick();
+    expect(reads.length).toBeGreaterThan(1);
+    expect(marks()).toEqual(['Pause Before']);
   });
 });
 

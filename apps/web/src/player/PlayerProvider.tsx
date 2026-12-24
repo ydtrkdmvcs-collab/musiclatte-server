@@ -18,6 +18,7 @@ import {
 } from '../listening/client';
 import { createListeningTracker } from '../listening/tracker';
 import { useMetadataSync } from '../metadata/MetadataSyncProvider';
+import { useFreshSongs } from '../metadata/song-freshness';
 import type { SongActivation } from '../music/activation';
 import { createMusicClient } from '../music/client';
 import { connectMediaSession } from './media-session';
@@ -91,6 +92,7 @@ export function PlayerProvider({
         start: (songId, duration) => {
           if (sender.current) tracker.start(songId, duration);
         },
+        follow: tracker.follow,
         observe: tracker.observe,
       },
     }),
@@ -130,30 +132,11 @@ export function PlayerProvider({
     () => createMusicClient({ fetcher, apiOrigin }),
     [fetcher, apiOrigin],
   );
-  const refreshKey = JSON.stringify(
-    [...new Set(state.queue?.items.map((song) => song.id) ?? [])].flatMap((id) =>
-      metadata.state.trackVersions.has(id) ? [[id, metadata.state.trackVersions.get(id)]] : [],
-    ),
-  );
-  useEffect(() => {
-    const ids = (JSON.parse(refreshKey) as [string, number][]).map(([id]) => id);
-    if (!ids.length) return;
-    const controller = new AbortController();
-    let next = 0;
-    const refresh = async () => {
-      while (next < ids.length && !controller.signal.aborted) {
-        const id = ids[next++]!;
-        try {
-          const song = await musicClient.song(id, controller.signal);
-          if (!controller.signal.aborted) session.refreshMetadata([song]);
-        } catch {
-          // A missing/conflicting song never replaces the active queue occurrence.
-        }
-      }
-    };
-    void Promise.all(Array.from({ length: Math.min(4, ids.length) }, refresh));
-    return () => controller.abort();
-  }, [refreshKey, musicClient, session, metadata.client]);
+  useFreshSongs({
+    ids: state.queue?.items.map((song) => song.id) ?? [],
+    music: musicClient,
+    apply: session.refreshSong,
+  });
 
   const coverUrl = useCallback(
     (id: string) => {

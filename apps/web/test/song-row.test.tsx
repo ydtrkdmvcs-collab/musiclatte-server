@@ -159,12 +159,12 @@ describe('SongRow playback', () => {
     expect(names()).toEqual(['Play First song', 'Play Second song']);
   });
 
-  it('should not mark another song that took the place of the played one', async () => {
+  it('should keep the mark on the played song when its place in the list changes', async () => {
     const { user, show } = makeSUT(list([first, second], { source: 'playlist:one' }));
     await user.click(playButtons()[0]!);
     show(list([second, first], { source: 'playlist:one' }));
 
-    expect(names()).toEqual(['Play Second song', 'Play First song']);
+    expect(names()).toEqual(['Play Second song', 'Pause First song']);
   });
 
   it('should pause and then continue the same song', async () => {
