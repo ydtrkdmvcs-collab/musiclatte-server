@@ -13,15 +13,9 @@ import {
   decodeOrganizationStatusRequest,
   decodeUnorganizedSelectionRequest,
 } from '@musiclatte/contracts';
-import { whileConnected } from '../auth/authenticated-request.js';
-import { requiredCredentials } from '../auth/guards.js';
-import { cookieMutation, requireJSON } from '../auth/csrf.js';
+import { withAccessToken, withMetadataPrincipal } from '../auth/authenticated-request.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
-import {
-  verifyAccessTokenPrincipal,
-  verifyMetadataPrincipal,
-  type MetadataPrincipal,
-} from '../auth/metadata-principal.js';
+import type { AccessTokenPrincipal } from '../auth/metadata-principal.js';
 import { createOrganizationService } from '../metadata/organization-service.js';
 
 export function registerMetadataOrganizationRoutes(
@@ -30,58 +24,37 @@ export function registerMetadataOrganizationRoutes(
 ) {
   let organization: ReturnType<typeof createOrganizationService> | undefined;
   const getService = () => (organization ??= createOrganizationService(sessionService));
-  const boundary = async <T>(
-    request: FastifyRequest,
-    reply: FastifyReply,
-    options: { json: boolean; scopes: readonly AccessTokenScope[] },
-    work: (
-      principal: Awaited<ReturnType<typeof verifyAccessTokenPrincipal>>,
-      signal: AbortSignal,
-    ) => Promise<T> | T,
-  ) => {
-    if (request.validationError) throw new ApiError(400, 'invalid_request');
-    const credentials = requiredCredentials(request, sessionService);
-    if (
-      credentials.scheme !== 'bearer' ||
-      !credentials.token.startsWith('mlpat_') ||
-      new URL(request.url, sessionService.options.origin).searchParams.has('token')
-    )
-      throw new ApiError(403, 'forbidden');
-    if (options.json) requireJSON(request);
-    return whileConnected(request, reply, async (signal) => {
-      const principal = await verifyAccessTokenPrincipal(
-        sessionService,
-        credentials.token,
-        options.scopes,
-      );
-      return work(principal, signal);
-    });
-  };
-  const writeBoundary = {
-    json: true,
+  const organizing = {
     scopes: ['metadata:read', 'metadata:write', 'media:organize'],
   } as const;
-  const statusBoundary = async <T>(
+  const boundary = <T, Input = void>(
     request: FastifyRequest,
     reply: FastifyReply,
-    work: (principal: MetadataPrincipal, signal: AbortSignal) => Promise<T> | T,
-  ) => {
-    if (new URL(request.url, sessionService.options.origin).searchParams.has('token'))
-      throw new ApiError(403, 'forbidden');
-    const credentials = requiredCredentials(request, sessionService);
-    if (credentials.token.startsWith('mlpat_')) {
-      if (credentials.scheme !== 'bearer') throw new ApiError(403, 'forbidden');
-      requireJSON(request);
-    } else {
-      if (credentials.scheme !== 'cookie') throw new ApiError(403, 'forbidden');
-      cookieMutation(request, sessionService, credentials.token);
-    }
-    if (request.validationError) throw new ApiError(400, 'invalid_request');
-    return whileConnected(request, reply, async (signal) => {
-      const principal = await verifyMetadataPrincipal(request, sessionService, ['metadata:read']);
-      return work(principal, signal);
-    });
-  };
+    rules: { scopes: readonly AccessTokenScope[]; validate?: () => Input },
+    work: (
+      organization: ReturnType<typeof getService>,
+      principal: AccessTokenPrincipal,
+      signal: AbortSignal,
+      input: Input,
+    ) => Promise<T> | T,
+  ) =>
+    withAccessToken(
+      sessionService,
+      request,
+      reply,
+      { write: request.method === 'POST', ...rules },
+      (principal, signal, input: Input) => work(getService(), principal, signal, input),
+    );
+  /** A request that its schema admits can still name the same target twice. */
+  const decoded =
+    <T>(decode: (body: unknown) => T, request: FastifyRequest) =>
+    () => {
+      try {
+        return decode(request.body);
+      } catch {
+        throw new ApiError(400, 'invalid_request');
+      }
+    };
   app.post<{ Body: OrganizationStatusRequest }>(
     '/api/v1/metadata-organization/statuses',
     {
@@ -93,15 +66,17 @@ export function registerMetadataOrganizationRoutes(
       },
     },
     (request, reply) =>
-      statusBoundary(request, reply, (principal, signal) => {
-        let body: OrganizationStatusRequest;
-        try {
-          body = decodeOrganizationStatusRequest(request.body);
-        } catch {
-          throw new ApiError(400, 'invalid_request');
-        }
-        return getService().statuses(principal, body, signal);
-      }),
+      withMetadataPrincipal(
+        sessionService,
+        request,
+        reply,
+        {
+          write: true,
+          accepts: ['cookie', 'access_token'],
+          validate: decoded(decodeOrganizationStatusRequest, request),
+        },
+        (principal, signal, body) => getService().statuses(principal, body, signal),
+      ),
   );
   app.post<{ Body: OrganizationSelectionRequest }>(
     '/api/v1/metadata-organization/selections',
@@ -117,8 +92,9 @@ export function registerMetadataOrganizationRoutes(
       boundary(
         request,
         reply,
-        { json: true, scopes: ['metadata:read', 'collections:read'] },
-        (principal, signal) => getService().selection(principal, request.body, signal),
+        { scopes: ['metadata:read', 'collections:read'] },
+        (organization, principal, signal) =>
+          organization.selection(principal, request.body, signal),
       ),
   );
   app.post<{ Body: UnorganizedSelectionRequest }>(
@@ -135,16 +111,12 @@ export function registerMetadataOrganizationRoutes(
       boundary(
         request,
         reply,
-        { json: true, scopes: ['metadata:read', 'media:organize'] },
-        (principal, signal) => {
-          let body: UnorganizedSelectionRequest;
-          try {
-            body = decodeUnorganizedSelectionRequest(request.body);
-          } catch {
-            throw new ApiError(400, 'invalid_request');
-          }
-          return getService().unorganizedSelection(principal, body, signal);
+        {
+          scopes: ['metadata:read', 'media:organize'],
+          validate: decoded(decodeUnorganizedSelectionRequest, request),
         },
+        (organization, principal, signal, body) =>
+          organization.unorganizedSelection(principal, body, signal),
       ),
   );
   app.get<{
@@ -164,9 +136,9 @@ export function registerMetadataOrganizationRoutes(
       boundary(
         request,
         reply,
-        { json: false, scopes: ['metadata:read', 'media:organize'] },
-        (principal, signal) =>
-          getService().unorganizedSelectionPage(
+        { scopes: ['metadata:read', 'media:organize'] },
+        (organization, principal, signal) =>
+          organization.unorganizedSelectionPage(
             principal,
             {
               selectionId: request.params.id,
@@ -191,8 +163,9 @@ export function registerMetadataOrganizationRoutes(
       boundary(
         request,
         reply,
-        { json: true, scopes: ['collections:read', 'media:organize'] },
-        (principal, signal) => getService().referenceSnapshot(principal, request.body, signal),
+        { scopes: ['collections:read', 'media:organize'] },
+        (organization, principal, signal) =>
+          organization.referenceSnapshot(principal, request.body, signal),
       ),
   );
   app.post<{ Body: OrganizationReferenceRestoreRequest }>(
@@ -210,8 +183,9 @@ export function registerMetadataOrganizationRoutes(
       boundary(
         request,
         reply,
-        { json: true, scopes: ['collections:read', 'media:organize'] },
-        (principal, signal) => getService().restoreReferences(principal, request.body, signal),
+        { scopes: ['collections:read', 'media:organize'] },
+        (organization, principal, signal) =>
+          organization.restoreReferences(principal, request.body, signal),
       ),
   );
   app.get<{ Querystring: { title: string; libraryId?: string; limit?: string } }>(
@@ -224,8 +198,8 @@ export function registerMetadataOrganizationRoutes(
       },
     },
     (request, reply) =>
-      boundary(request, reply, { ...writeBoundary, json: false }, (principal) =>
-        getService().candidateList(principal, request.query),
+      boundary(request, reply, organizing, (organization, principal) =>
+        organization.candidateList(principal, request.query),
       ),
   );
   app.post<{ Body: OrganizationPreviewRequest }>(
@@ -239,8 +213,8 @@ export function registerMetadataOrganizationRoutes(
       },
     },
     (request, reply) =>
-      boundary(request, reply, writeBoundary, (principal) =>
-        getService().preview(principal, request.body),
+      boundary(request, reply, organizing, (organization, principal) =>
+        organization.preview(principal, request.body),
       ),
   );
   app.post<{ Body: OrganizationJobRequest }>(
@@ -258,8 +232,8 @@ export function registerMetadataOrganizationRoutes(
       reply
         .code(202)
         .send(
-          await boundary(request, reply, writeBoundary, (principal) =>
-            getService().submit(principal, request.body),
+          await boundary(request, reply, organizing, (organization, principal) =>
+            organization.submit(principal, request.body),
           ),
         ),
   );
@@ -278,8 +252,8 @@ export function registerMetadataOrganizationRoutes(
       reply
         .code(202)
         .send(
-          await boundary(request, reply, writeBoundary, (principal) =>
-            getService().adoptNoOp(principal, request.body),
+          await boundary(request, reply, organizing, (organization, principal) =>
+            organization.adoptNoOp(principal, request.body),
           ),
         ),
   );
@@ -294,8 +268,8 @@ export function registerMetadataOrganizationRoutes(
       },
     },
     (request, reply) =>
-      boundary(request, reply, { ...writeBoundary, json: false }, (principal) =>
-        getService().detail(principal, request.params.id),
+      boundary(request, reply, organizing, (organization, principal) =>
+        organization.detail(principal, request.params.id),
       ),
   );
   app.post<{ Params: { id: string }; Body: { operationId: string } }>(
@@ -313,8 +287,8 @@ export function registerMetadataOrganizationRoutes(
       reply
         .code(202)
         .send(
-          await boundary(request, reply, writeBoundary, (principal) =>
-            getService().retry(principal, request.params.id, request.body),
+          await boundary(request, reply, organizing, (organization, principal) =>
+            organization.retry(principal, request.params.id, request.body),
           ),
         ),
   );
@@ -330,8 +304,8 @@ export function registerMetadataOrganizationRoutes(
       },
     },
     (request, reply) =>
-      boundary(request, reply, writeBoundary, (principal) =>
-        getService().approveTargetReplacement(principal, request.params.id, request.body),
+      boundary(request, reply, organizing, (organization, principal) =>
+        organization.approveTargetReplacement(principal, request.params.id, request.body),
       ),
   );
 }

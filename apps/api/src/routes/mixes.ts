@@ -5,9 +5,8 @@ import {
   deleteMixSchema,
   parseMixJson,
 } from '@musiclatte/contracts';
-import { cookieMutation, requireJSON } from '../auth/csrf.js';
-import { requiredCredentials } from '../auth/guards.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
+import { withoutQuery } from '../auth/authenticated-request.js';
 import { libraryRead } from '../music/library-service.js';
 import { createMixService, type MixRequest } from '../mixes/service.js';
 const empty = { type: 'object', additionalProperties: false, properties: {} } as const;
@@ -49,7 +48,6 @@ export function registerMixRoutes(app: FastifyInstance, service: SessionService)
       },
       async (request, reply) =>
         libraryRead(service, request, reply, async (_upstream, _signal, verified) => {
-          if (request.validationError) throw new ApiError(400, 'invalid_request');
           return mixes.list(verified, request.query);
         }),
     );
@@ -59,7 +57,6 @@ export function registerMixRoutes(app: FastifyInstance, service: SessionService)
         { attachValidation: true, schema: { params, querystring: empty } },
         async (request, reply) =>
           libraryRead(service, request, reply, async (_upstream, signal, verified) => {
-            if (request.validationError) throw new ApiError(400, 'invalid_request');
             return suffix
               ? mixes.songs(verified, request.params.id, signal)
               : mixes.get(verified, request.params.id);
@@ -76,26 +73,28 @@ export function registerMixRoutes(app: FastifyInstance, service: SessionService)
         attachValidation: true,
         schema: { body: schema, querystring: empty, ...(kind === 'create' ? {} : { params }) },
         async handler(request, reply) {
-          const auth = requiredCredentials(request, service);
-          requireJSON(request);
-          if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-          if (request.validationError) throw new ApiError(400, 'invalid_request');
           const result = await libraryRead(
             service,
             request,
             reply,
             async (_upstream, signal, verified) =>
               mixes.mutate(verified, kind, request.params.id, request.body, signal),
+            { write: true },
           );
           return reply.code(kind === 'create' ? 201 : 200).send(result);
         },
       });
     scope.get('/api/v1/music/genres', async (request, reply) =>
-      libraryRead(service, request, reply, async (upstream, signal) => {
-        if (!service.options.mixes) throw new ApiError(404, 'not_found');
-        if (Object.keys(request.query as object).length) throw new ApiError(400, 'invalid_request');
-        return { schemaVersion: 1, genres: await upstream.genres({ signal }) };
-      }),
+      libraryRead(
+        service,
+        request,
+        reply,
+        async (upstream, signal) => {
+          if (!service.options.mixes) throw new ApiError(404, 'not_found');
+          return { schemaVersion: 1, genres: await upstream.genres({ signal }) };
+        },
+        { validate: () => withoutQuery(request) },
+      ),
     );
   });
 }

@@ -40,6 +40,7 @@ HTTPS cookie: `__Host-musiclatte-session`, `Path=/`, `HttpOnly`, `Secure`, `Same
 - 최초 cookie 로그인은 아직 session token이 없으므로 Origin+JSON+custom header로 보호한다. 기존 cookie를 제시하는 재로그인과 logout/scan은 `X-CSRF-Token`에 session-bound HMAC도 필요하다. GET session에서 해당 token을 복구한다.
 - native 교환은 Origin/Cookie/Sec-Fetch-Site 없는 explicit native 요청이며 cookie를 발급하지 않는다. bearer는 Authorization header로만 전송한다. cookie와 bearer 동시 제시, 중복 session cookie, 다른 용도 MAC은 거절한다.
 - 현재 session/capabilities/scan route는 query 전체를 거절한다. 미래 S07 검색 query까지 전역 차단하지 않는다. body는 최대 16KiB, 교환 schema는 unknown key/type coercion 없이 검증한다. scan body는 `{}`만 허용한다.
+- 인증이 필요한 업무 route는 `auth/authenticated-request.ts`의 입구를 지난다. 순서는 credential 유무(401) → 그 route가 받는 credential 종류(403) → 발급한 credential인지(401) → 쓰기 요청의 증명과 content type(403/415) → 주소의 `?token=`(400) → route의 입력 검사와 schema(400) → gonic 확인 → 작업 → 응답 직전의 재확인이다. 그래서 거절되는 요청은 gonic에 질문을 보내지 않고, 로그인하지 않은 요청은 입력이 잘못되어도 401을 받는다. 예외는 두 가지다. JSON으로 읽을 수 없는 본문과 server가 모르는 content type은 Fastify가 입구 전에 400/415로 거절한다. session 교환, capabilities와 media 전달은 저마다의 순서를 가진다.
 - CORS를 열지 않는다. JSON serializer/오류 응답/기본 404에 입력 URL·credential·상위 error text를 넣지 않는다. Fastify request logger는 꺼져 있다. 상위 gonic/gateway의 별도 로그 정책은 S04 소유다.
 
 근거: [Fastify validation 기본 coercion/removeAdditional](https://fastify.dev/docs/latest/Reference/Validation-and-Serialization/)을 명시적으로 끄고, [OWASP CSRF의 Origin/custom header와 session token 원칙](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)을 적용했다.

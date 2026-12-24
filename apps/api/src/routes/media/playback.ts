@@ -6,7 +6,7 @@ import { parseStreamQuery, playbackPlan } from '../../media/playback-plan.js';
 export function registerPlaybackRoute(app: FastifyInstance, service: SessionService) {
   app.get<{ Params: { id: string } }>(
     '/api/v1/media/songs/:id/playback',
-    { schema: { params: musicIdSchema } },
+    { attachValidation: true, schema: { params: musicIdSchema } },
     async (request, reply) =>
       libraryRead(service, request, reply, async (upstream, signal) => {
         if (!service.options.streamQuality) throw new ApiError(404, 'not_found');

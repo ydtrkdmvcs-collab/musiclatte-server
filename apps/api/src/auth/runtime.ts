@@ -6,6 +6,7 @@ import {
   readArtistInfoEnabled,
   readStreamQualityEnabled,
 } from '../config/runtime.js';
+import { createTrackLineage } from '../storage/track-lineage.js';
 import { createMixRepository } from '../storage/mix-repository.js';
 import { configuredMediaFence, curationRuntimeReady } from '../curation/runtime.js';
 import { createSubsonicClient } from '../subsonic/client.js';
@@ -101,6 +102,7 @@ export function createConfiguredApp(env: Record<string, string | undefined>) {
               repository: listening,
               scrobble: listeningConfig.scrobble,
               clock: Date.now,
+              successorOf: createTrackLineage(database.connection).currentTrackId,
             },
           }
         : {}),

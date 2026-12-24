@@ -358,12 +358,9 @@ describe('organization storage', () => {
       });
     }
 
-    s.repository.bindSourceLocation({
-      itemId: 'organization-item',
-      mediaLinkId: 'media-1',
-      sourceId: 'synthetic-source',
-      managedKey: s.input.targetKey,
-    });
+    s.c.db.connection
+      .prepare('INSERT INTO organization_source_locations VALUES(?,?,?,?,1000)')
+      .run('media-1', 'synthetic-source', s.input.targetKey, 'organization-item');
     expect(read()).toMatchObject({ state: 'organized', reason: 'verified' });
     connection
       .prepare(
@@ -465,6 +462,9 @@ describe('organization storage', () => {
   it('should use id-desc tie breaks and require verified current inventory when requested', async () => {
     const s = await setup();
     s.repository.createOrReplay(s.input);
+    s.c.db.connection
+      .prepare("UPDATE organization_items SET stage='failed',error_code='earlier_failure'")
+      .run();
     const readOrganizationStatuses = (
       s.repository as unknown as {
         readOrganizationStatuses: (input: {
@@ -685,12 +685,9 @@ describe('organization storage', () => {
       expect.objectContaining({ referenceId: 'playlist', status: 'completed' }),
       expect.objectContaining({ referenceId: 'star', status: 'completed' }),
     ]);
-    s.repository.bindSourceLocation({
-      itemId: s.input.itemId,
-      mediaLinkId: s.input.mediaLinkId,
-      sourceId: 'youtube-fixture-id',
-      managedKey: s.input.targetKey,
-    });
+    s.c.db.connection
+      .prepare('INSERT INTO organization_source_locations VALUES(?,?,?,?,1000)')
+      .run(s.input.mediaLinkId, 'youtube-fixture-id', s.input.targetKey, s.input.itemId);
     expect(s.repository.sourceLocation('youtube-fixture-id')).toMatchObject({
       mediaLinkId: s.input.mediaLinkId,
       managedKey: s.input.targetKey,

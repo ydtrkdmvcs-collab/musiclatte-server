@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -116,6 +117,40 @@ def permissions(fd):
     return info
 
 
+def verify_intent(previous, request):
+    """The journal must describe this very edit, and its backup must still hold the original."""
+    if (previous["fileIdentity"], previous["key"], previous["preimageDigest"]) != (request["fileIdentity"], request["key"], request["expectedDigest"]):
+        fail("recovery_required")
+    with open_media(request["privateRoot"], previous["backup"]["relativeKey"], request["privateRootIdentity"]) as (backup, _, __, verify):
+        if digest_fd(backup, request["maxFileBytes"])[0] != previous["preimageDigest"]:
+            fail("recovery_required")
+        verify()
+
+
+def create_backup(directory, opaque, source, digest, info, request):
+    name = opaque + ".backup"
+    backup = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    try:
+        copy_fd(source, backup, request["maxFileBytes"])
+        if digest_fd(backup, request["maxFileBytes"])[0] != digest:
+            fail("backup_failed")
+    finally:
+        os.close(backup)
+    os.fsync(directory)
+    return {"id": opaque, "relativeKey": name, "preimageDigest": digest,
+            "size": info.st_size, "mode": stat.S_IMODE(info.st_mode),
+            "ownerProfile": {"uid": info.st_uid, "gid": info.st_gid}}
+
+
+def discard_candidate(parent, key):
+    """Only a name that this helper made up itself is ever removed."""
+    name = key.split("/")[-1]
+    if not re.fullmatch(r"\.musiclatte-[0-9a-f]{48}\.metadata-pending", name):
+        fail("recovery_required")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=parent)
+
+
 def transaction(request):
     if request.get("schemaVersion") != 1 or request.get("action") not in ("execute", "recover"):
         fail("invalid_metadata")
@@ -155,13 +190,8 @@ def transaction(request):
             if request["action"] == "recover":
                 if previous is None:
                     state = "preimage" if current == request["expectedDigest"] else "recovery_required"
-                elif previous["fileIdentity"] != identity or previous["key"] != request["key"] or previous["preimageDigest"] != request["expectedDigest"]:
-                    fail("recovery_required")
                 else:
-                    with open_media(private, previous["backup"]["relativeKey"], request["privateRootIdentity"]) as (saved_backup, _, __, check_backup):
-                        if digest_fd(saved_backup, request["maxFileBytes"])[0] != previous["preimageDigest"]:
-                            fail("recovery_required")
-                        check_backup()
+                    verify_intent(previous, request)
                     if current == previous.get("candidateDigest"):
                         state = "file_saved"
                         os.fsync(parent)
@@ -176,23 +206,18 @@ def transaction(request):
                     verify_fence()
                 return
             if previous is not None:
-                fail("recovery_required")
+                # An earlier attempt of this edit stopped before it replaced the file.
+                verify_intent(previous, request)
+                published = current == previous.get("candidateDigest") != previous["preimageDigest"]
+                if previous.get("receiptAcknowledged") or published:
+                    fail("recovery_required")
+                discard_candidate(parent, previous["candidateKey"])
             if current != request["expectedDigest"]:
                 fail("revision_conflict")
             original_stat = permissions(source)
             before_snapshot, _ = snapshot(source, request)
-            backup_name = opaque + ".backup"
-            backup_fd = os.open(backup_name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-            try:
-                copy_fd(source, backup_fd, request["maxFileBytes"])
-                if digest_fd(backup_fd, request["maxFileBytes"])[0] != current:
-                    fail("backup_failed")
-            finally:
-                os.close(backup_fd)
-            os.fsync(directory)
-            backup = {"id": opaque, "relativeKey": backup_name, "preimageDigest": current,
-                      "size": original_stat.st_size, "mode": stat.S_IMODE(original_stat.st_mode),
-                      "ownerProfile": {"uid": original_stat.st_uid, "gid": original_stat.st_gid}}
+            backup = previous["backup"] if previous is not None else create_backup(
+                directory, opaque, source, current, original_stat, request)
             candidate_name = ".musiclatte-" + secrets.token_hex(24) + ".metadata-pending"
             candidate_key = "/".join(request["key"].split("/")[:-1] + [candidate_name])
             intent = {"fileIdentity": identity, "key": request["key"], "preimageDigest": current,

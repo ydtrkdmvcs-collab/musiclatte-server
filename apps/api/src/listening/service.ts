@@ -40,6 +40,31 @@ export function createListeningService(service: SessionService) {
     if (signal.aborted) throw new ApiError(503, 'upstream_unavailable');
     service.find(v.session.token, v.session.scheme);
   }
+  /** The song that this ID means now: a move gives a song another ID while its listens keep the old. */
+  async function findSong(
+    v: Verified,
+    songId: string,
+    signal: AbortSignal,
+  ): Promise<MusicEntry | null> {
+    const get = async (id: string) => {
+      try {
+        const song = await v.upstream.getSong(id, { signal });
+        if (song.id !== id) throw new ApiError(503, 'upstream_unavailable');
+        return song;
+      } catch (error) {
+        if (
+          error instanceof SubsonicError &&
+          (error.kind === 'not_found' || error.httpStatus === 404)
+        )
+          return null;
+        throw error;
+      }
+    };
+    const song = await get(songId);
+    if (song) return song;
+    const successor = ready().successorOf(songId);
+    return successor === null ? null : get(successor);
+  }
   return {
     async record(v: Verified, body: unknown, signal: AbortSignal) {
       const { repository, clock, scrobble } = ready();
@@ -68,15 +93,16 @@ export function createListeningService(service: SessionService) {
       const now = clock();
       if (startedAt < now - 86400000 || qualifiedAt > now + 300000)
         throw new ApiError(400, 'invalid_request');
-      const song = await v.upstream.getSong(input.songId, { signal });
-      if (song.isDir || song.id !== input.songId) throw new ApiError(400, 'invalid_request');
+      const song = await findSong(v, input.songId, signal);
+      if (!song) throw new ApiError(404, 'not_found');
+      if (song.isDir) throw new ApiError(400, 'invalid_request');
       if (input.listenedMs < listeningThresholdMs(song.duration))
         throw new ApiError(400, 'invalid_request');
       current(v, signal);
       let stored;
       try {
         stored = repository.insert(
-          { identityKey, eventIdHash, requestHash, songId: input.songId, startedAt, qualifiedAt },
+          { identityKey, eventIdHash, requestHash, songId: song.id, startedAt, qualifiedAt },
           !scrobble,
         );
       } catch (error) {
@@ -87,7 +113,7 @@ export function createListeningService(service: SessionService) {
       current(v, signal);
       if (scrobble && repository.claim(stored.sequence)) {
         try {
-          await v.upstream.scrobble(input.songId, startedAt, { signal });
+          await v.upstream.scrobble(song.id, startedAt, { signal });
           repository.finish(stored.sequence, 'submitted');
         } catch (error) {
           repository.finish(stored.sequence, 'uncertain');
@@ -187,32 +213,43 @@ export function createListeningService(service: SessionService) {
         Array.from({ length: Math.min(4, ids.length) }, async () => {
           while (index < ids.length) {
             const id = ids[index++]!;
-            try {
-              const song = await v.upstream.getSong(id, { signal });
-              if (song.id !== id || song.isDir) throw new ApiError(503, 'upstream_unavailable');
-              songs.set(id, song);
-            } catch (error) {
-              if (
-                error instanceof SubsonicError &&
-                (error.kind === 'not_found' || error.httpStatus === 404)
-              )
-                songs.set(id, null);
-              else throw error;
-            }
+            const song = await findSong(v, id, signal);
+            if (song?.isDir) throw new ApiError(503, 'upstream_unavailable');
+            songs.set(id, song);
           }
         }),
       );
       current(v, signal);
-      const items = page.items.map((item) => ({
-        ...('sequence' in item
-          ? wire(item)
-          : {
-              songId: item.songId,
-              count: item.count,
-              lastQualifiedAt: new Date(item.lastQualifiedAt).toISOString(),
-            }),
-        song: songs.get(item.songId) ?? null,
-      }));
+      const items = [];
+      // The same song under the ID before and after a move is one row of this page.
+      const rows = new Map<
+        string,
+        { songId: string; count: number; lastQualifiedAt: string; song: MusicEntry | null }
+      >();
+      for (const item of page.items) {
+        const song = songs.get(item.songId) ?? null;
+        const songId = song?.id ?? item.songId;
+        if ('sequence' in item) {
+          items.push({ ...wire(item), songId, song });
+          continue;
+        }
+        const lastQualifiedAt = new Date(item.lastQualifiedAt).toISOString();
+        const same = rows.get(songId);
+        if (same) {
+          same.count += item.count;
+          if (same.lastQualifiedAt < lastQualifiedAt) same.lastQualifiedAt = lastQualifiedAt;
+          continue;
+        }
+        rows.set(songId, { songId, count: item.count, lastQualifiedAt, song });
+      }
+      items.push(
+        ...[...rows.values()].sort(
+          (a, b) =>
+            b.count - a.count ||
+            Date.parse(b.lastQualifiedAt) - Date.parse(a.lastQualifiedAt) ||
+            (a.songId < b.songId ? -1 : 1),
+        ),
+      );
       const payload = page.next
         ? Buffer.from(
             JSON.stringify({ binding, asOf, highWater: page.highWater, anchor: page.next }),

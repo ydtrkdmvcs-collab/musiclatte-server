@@ -1,6 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { MetadataPatch } from '@musiclatte/contracts';
 import { transientSqliteContention } from '../storage/sqlite-contention.js';
+import {
+  organizationIntentRows,
+  storedOrganizationIntent,
+  type OrganizationIntent,
+} from '../storage/organization-intent.js';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { CredentialVault } from '../security/credential-vault.js';
 import type { MetadataWork } from '../metadata/worker.js';
@@ -18,26 +23,6 @@ interface GrantIntent {
   expectedDigest: string;
   policyRevision: number;
   patch: MetadataPatch;
-}
-export interface OrganizationGrantIntent {
-  id: string;
-  itemId: string;
-  identityKey: string;
-  libraryId: string;
-  operationIdHash: string;
-  requestHash: string;
-  actorTokenId: string;
-  policyRevision: number;
-  policyVersion: 'id3-managed-v1';
-  metadataJobId: string;
-  metadataRevision: string;
-  sourceEvidence: readonly { url: string; kind: string; fields: readonly string[] }[];
-  mediaLinkId: string;
-  sourceKey: string;
-  targetKey: string;
-  oldTrackId: string;
-  fileIdentity: string;
-  audioIdentity: string;
 }
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -86,7 +71,7 @@ function grantContext(
 export function organizationGrantContext(
   db: DatabaseSync,
   tokenId: string,
-  intent: OrganizationGrantIntent,
+  intent: OrganizationIntent,
   epoch: string,
 ): { context: string; username: string; instanceId: string } {
   const row = db
@@ -124,33 +109,10 @@ export function validateOrganizationJobGrants(db: DatabaseSync, vault: Credentia
     .prepare('SELECT credential_epoch FROM automation_state WHERE singleton=1')
     .get()?.credential_epoch;
   for (const row of db
-    .prepare(
-      'SELECT i.*,j.identity_key,j.library_id,j.operation_id_hash,j.request_hash,j.actor_token_id,j.policy_revision,j.policy_version,j.metadata_job_id,j.metadata_revision,j.source_evidence_json FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id WHERE i.encrypted_job_grant IS NOT NULL',
-    )
+    .prepare(`${organizationIntentRows} WHERE i.encrypted_job_grant IS NOT NULL`)
     .iterate()) {
     if (typeof row.grant_epoch !== 'string' || row.grant_epoch !== epoch) throw new Error();
-    const intent: OrganizationGrantIntent = {
-      id: String(row.job_id),
-      itemId: String(row.id),
-      identityKey: String(row.identity_key),
-      libraryId: String(row.library_id),
-      operationIdHash: String(row.operation_id_hash),
-      requestHash: String(row.request_hash),
-      actorTokenId: String(row.actor_token_id),
-      policyRevision: Number(row.policy_revision),
-      policyVersion: row.policy_version as 'id3-managed-v1',
-      metadataJobId: String(row.metadata_job_id),
-      metadataRevision: String(row.metadata_revision),
-      sourceEvidence: JSON.parse(
-        String(row.source_evidence_json),
-      ) as OrganizationGrantIntent['sourceEvidence'],
-      mediaLinkId: String(row.media_link_id),
-      sourceKey: String(row.source_key),
-      targetKey: String(row.target_key),
-      oldTrackId: String(row.old_track_id),
-      fileIdentity: String(row.file_identity),
-      audioIdentity: String(row.audio_identity),
-    };
+    const intent = storedOrganizationIntent(row);
     const binding = organizationGrantContext(db, intent.actorTokenId, intent, row.grant_epoch);
     if (vault.open(String(row.encrypted_job_grant), binding.context).username !== binding.username)
       throw new Error();
@@ -231,7 +193,7 @@ export function createMetadataJobAuthorizer(options: {
     },
     createOrganizationGrant(
       principal: Awaited<ReturnType<typeof verifyAccessTokenPrincipal>>,
-      intent: OrganizationGrantIntent,
+      intent: OrganizationIntent,
     ) {
       const current = principal.checkCurrent();
       if (
@@ -304,34 +266,9 @@ export function createMetadataJobAuthorizer(options: {
     },
     authorizeAcceptedOrganization(itemId: string) {
       try {
-        const row = db
-          .prepare(
-            'SELECT i.*,j.identity_key,j.library_id,j.operation_id_hash,j.request_hash,j.actor_token_id,j.policy_revision,j.policy_version,j.metadata_job_id,j.metadata_revision,j.source_evidence_json FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id WHERE i.id=?',
-          )
-          .get(itemId);
+        const row = db.prepare(`${organizationIntentRows} WHERE i.id=?`).get(itemId);
         if (!row || !row.encrypted_job_grant || row.grant_epoch !== epoch()) throw new Error();
-        const intent: OrganizationGrantIntent = {
-          id: String(row.job_id),
-          itemId: String(row.id),
-          identityKey: String(row.identity_key),
-          libraryId: String(row.library_id),
-          operationIdHash: String(row.operation_id_hash),
-          requestHash: String(row.request_hash),
-          actorTokenId: String(row.actor_token_id),
-          policyRevision: Number(row.policy_revision),
-          policyVersion: row.policy_version as 'id3-managed-v1',
-          metadataJobId: String(row.metadata_job_id),
-          metadataRevision: String(row.metadata_revision),
-          sourceEvidence: JSON.parse(
-            String(row.source_evidence_json),
-          ) as OrganizationGrantIntent['sourceEvidence'],
-          mediaLinkId: String(row.media_link_id),
-          sourceKey: String(row.source_key),
-          targetKey: String(row.target_key),
-          oldTrackId: String(row.old_track_id),
-          fileIdentity: String(row.file_identity),
-          audioIdentity: String(row.audio_identity),
-        };
+        const intent = storedOrganizationIntent(row);
         const binding = organizationGrantContext(
           db,
           intent.actorTokenId,

@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -61,6 +62,35 @@ describe('actual MP3 metadata helper', () => {
         patch: { title: { op: 'set', value: 'Changed legacy title' } },
       }),
     ).resolves.toMatchObject({ audioPreserved: true, untouchedFramesPreserved: true });
+  });
+
+  /** gonic shows this date instead of the year, and an edit of the year must leave it alone. */
+  it.each([
+    [3, 'TORY', '1999'],
+    [4, 'TDOR', '1999-04-02'],
+  ] as const)('reads the original release date of ID3v2.%s', async (version, frame, date) => {
+    const s = await makeSUT(version);
+    expect((await s.helper.read({ key: 'source.mp3' })).originalDate).toBeNull();
+    const source = join(s.root, 'source.mp3');
+    execFileSync(python, [
+      '-c',
+      `import sys
+from mutagen.id3 import ID3, ${frame}
+tags = ID3(sys.argv[1], translate=False)
+tags.add(${frame}(encoding=0, text=[sys.argv[2]]))
+tags.save(sys.argv[1], v2_version=${version})`,
+      source,
+      date,
+    ]);
+    const before = await s.helper.read({ key: 'source.mp3' });
+    expect(before.originalDate).toBe(date);
+    copyFileSync(source, join(s.root, 'candidate.metadata-pending'));
+    const edited = await s.helper.prepare({
+      candidateKey: 'candidate.metadata-pending',
+      expectedDigest: before.fullDigest,
+      patch: { year: { op: 'set', value: '2020' } },
+    });
+    expect(edited.snapshot).toMatchObject({ originalDate: date });
   });
 
   /** Real v2.3/v2.4 files preserve audio and every untouched language/source/artwork frame. */

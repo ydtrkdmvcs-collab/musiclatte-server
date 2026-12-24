@@ -239,6 +239,12 @@ current library intersection, and exposes no current/target path, evidence URL, 
 or raw row. Retry can only nudge an unleased `recovery_required` item toward its already recorded
 filesystem, gonic, references, or verification owner. Successful work cannot be retried.
 
+A file has at most one organization at a time. A new submission or no-op adoption answers `409
+conflict` while another organization of the same media link or file has not ended, because the
+references of the first would be restored to an ID that the second has already replaced. Work that
+nobody can finish (`permission_changed` without a grant) does not count. Every refusal by the stored
+state is `409 conflict` or `404 not_found`, also for a retry that is not due.
+
 ## Collection selection snapshot
 
 `POST /api/v1/metadata-organization/selections` is a PAT-only, read-only boundary requiring both

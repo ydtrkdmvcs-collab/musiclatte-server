@@ -17,21 +17,11 @@ export function registerRecentDownloadsRoute(app: FastifyInstance, service: Sess
       schema: { querystring: recentQuerySchema, response: { 200: recentResponseSchema } },
     },
     async (request, reply) => {
-      return withSession(
-        service,
-        request,
-        reply,
-        {
-          validate: () => {
-            if (request.validationError) throw new ApiError(400, 'invalid_request');
-          },
-        },
-        async (verified, signal) => {
-          const response = await recent.list(verified, request.query, signal);
-          await verifyAgain(service, verified, signal);
-          return response;
-        },
-      );
+      return withSession(service, request, reply, {}, async (verified, signal) => {
+        const response = await recent.list(verified, request.query, signal);
+        await verifyAgain(service, verified, signal);
+        return response;
+      });
     },
   );
 }

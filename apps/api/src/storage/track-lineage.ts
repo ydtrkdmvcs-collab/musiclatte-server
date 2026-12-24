@@ -40,12 +40,12 @@ const takenLink = (move: Move, trackId: string): string | null => {
  */
 export function createTrackLineage(db: DatabaseSync) {
   /** The rebinding event tells when an ID changed hands; restoring references can end much later. */
-  const readMoves = () =>
+  const readMoves = (only = '', ...values: string[]) =>
     db
       .prepare(
-        "SELECT j.library_id AS libraryId,i.media_link_id AS mediaLinkId,i.old_track_id AS oldTrackId,COALESCE(e.track_id,i.new_track_id) AS newTrackId,r.displaced_track_id AS displacedTrackId,r.displaced_media_link_id AS displacedMediaLinkId,i.stage='succeeded' AS completed FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id LEFT JOIN curation_source_events e ON e.source_key='organization:'||i.id||':rebound' LEFT JOIN organization_target_replacements r ON r.item_id=i.id WHERE COALESCE(e.track_id,i.new_track_id)!=i.old_track_id ORDER BY e.sequence,i.stage_changed_at,i.rowid",
+        `SELECT j.library_id AS libraryId,i.media_link_id AS mediaLinkId,i.old_track_id AS oldTrackId,COALESCE(e.track_id,i.new_track_id) AS newTrackId,r.displaced_track_id AS displacedTrackId,r.displaced_media_link_id AS displacedMediaLinkId,i.stage='succeeded' AS completed FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id LEFT JOIN curation_source_events e ON e.source_key='organization:'||i.id||':rebound' LEFT JOIN organization_target_replacements r ON r.item_id=i.id WHERE COALESCE(e.track_id,i.new_track_id)!=i.old_track_id ${only} ORDER BY e.sequence,i.stage_changed_at,i.rowid`,
       )
-      .all() as unknown as Move[];
+      .all(...values) as unknown as Move[];
 
   /** Every track that ever held this ID, as the points where their histories begin. */
   function holders(moves: readonly Move[], trackId: string): Start[] {
@@ -104,7 +104,33 @@ export function createTrackLineage(db: DatabaseSync) {
     };
   }
 
+  /** The link of the file that a track became when another one took its place. */
+  function displacedBy(mediaLinkId: string): string | undefined {
+    return readMoves('AND r.displaced_media_link_id=?', mediaLinkId).at(-1)?.mediaLinkId;
+  }
+
   return {
+    /**
+     * The ID that Gonic uses now for the track that last held this ID, or null when that is still
+     * the same ID or nothing is known. Unlike `trace` it says nothing about account references, so a
+     * move counts from the moment the ID changed hands.
+     */
+    currentTrackId(trackId: string): string | null {
+      let link = readMoves(
+        'AND ? IN (i.old_track_id,r.displaced_track_id,COALESCE(e.track_id,i.new_track_id))',
+        trackId,
+      ).at(-1)?.mediaLinkId;
+      for (let changes = 0; link !== undefined && changes < maxMoves; changes++) {
+        const file = db
+          .prepare(
+            "SELECT gonic_song_id AS id FROM media_links WHERE id=? AND availability='available'",
+          )
+          .get(link);
+        if (typeof file?.id === 'string') return file.id === trackId ? null : file.id;
+        link = displacedBy(link);
+      }
+      return null;
+    },
     /** Returns null when no recorded move, or more than one history, leads to the successor. */
     trace(trackId: string, newTrackId: string): TrackSuccession | null {
       const moves = readMoves();

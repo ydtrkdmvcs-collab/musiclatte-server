@@ -323,3 +323,54 @@ it('should require four minutes for unknown duration and never retry timeouts', 
   expect((await c.app.inject(request)).json().delivery.status).toBe('uncertain');
   expect(c.requests.filter((url) => url.pathname === '/rest/scrobble')).toHaveLength(1);
 });
+/** A song that was moved while it played, or since it was heard, has another ID at Gonic. */
+it('should record and list a song under the ID it has after a move', async () => {
+  const c = await setup();
+  c.state.songIdFromRequest = true;
+  const post = (body: object) =>
+    c.app.inject({
+      method: 'POST',
+      url: '/api/v1/listening/events',
+      headers: c.headers,
+      payload: body,
+    });
+  const read = async (kind: string) =>
+    (await c.app.inject({ url: `/api/v1/listening/${kind}`, headers: c.headers })).json().items;
+  await post(payload);
+  await post({ ...payload, eventId: 'b'.repeat(22), songId: 'tr-10' });
+  await post({ ...payload, eventId: 'c'.repeat(22), songId: 'tr-10' });
+
+  c.state.songMissingIds.add('tr-1');
+  const late = { ...payload, eventId: 'd'.repeat(22) };
+  expect((await post(late)).statusCode).toBe(404);
+  c.moved.set('tr-1', 'tr-2');
+  const recorded = await post(late);
+  expect(recorded.statusCode).toBe(201);
+  expect(recorded.json().event.songId).toBe('tr-2');
+  expect((await post(late)).json()).toEqual(recorded.json());
+  expect(
+    c.requests.findLast((url) => url.pathname === '/rest/scrobble')!.searchParams.get('id'),
+  ).toBe('tr-2');
+  await post({ ...payload, eventId: 'e'.repeat(22), songId: 'tr-2' });
+
+  const history = await read('history');
+  expect(history.map((item: { songId: string }) => item.songId).sort()).toEqual([
+    'tr-10',
+    'tr-10',
+    'tr-2',
+    'tr-2',
+    'tr-2',
+  ]);
+  for (const item of history) expect(item.song.id).toBe(item.songId);
+  // One song is one row, so a page counts what was heard before and after the move together, and
+  // the row takes the place that this count gives it.
+  expect(
+    (await read('top-songs')).map((item: { songId: string; count: number }) => [
+      item.songId,
+      item.count,
+    ]),
+  ).toEqual([
+    ['tr-2', 3],
+    ['tr-10', 2],
+  ]);
+});

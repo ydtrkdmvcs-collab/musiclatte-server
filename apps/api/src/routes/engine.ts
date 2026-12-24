@@ -5,7 +5,12 @@ import {
   engineStatusSchema,
   type EngineActionRequest,
 } from '@musiclatte/contracts';
-import { verifyAgain, withSession, type VerifiedSession } from '../auth/authenticated-request.js';
+import {
+  verifyAgain,
+  withSession,
+  type RequestRules,
+  type VerifiedSession,
+} from '../auth/authenticated-request.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import { createEngineService } from '../engine/engine-service.js';
 
@@ -18,14 +23,10 @@ export function registerEngineRoutes(app: FastifyInstance, service: SessionServi
     work: (verified: VerifiedSession) => T,
   ) => {
     const validate = () => {
-      if (
-        request.validationError ||
-        request.url.includes('?') ||
-        (!write && request.body !== undefined)
-      )
+      if (request.url.includes('?') || (!write && request.body !== undefined))
         throw new ApiError(400, 'invalid_request');
     };
-    const rules = { write, cookieOnly: write, validate };
+    const rules: RequestRules = { write, ...(write ? { accepts: ['cookie'] } : {}), validate };
     // Re-read the role after the first network boundary; no await follows final admission.
     return withSession(service, request, reply, rules, async (verified, signal) =>
       work(await verifyAgain(service, verified, signal)),

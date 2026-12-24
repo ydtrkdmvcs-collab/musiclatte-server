@@ -25,7 +25,8 @@ export const metadataUncertain = (alias: string) =>
 
 const quoted = (stages: readonly OrganizationStage[]) =>
   stages.map((stage) => `'${stage}'`).join(',');
-const organizationHoldsFile = (onlyStarted: boolean) =>
+/** An organization that has not ended, or with `onlyStarted` one that may have moved its file. */
+export const organizationHoldsFile = (onlyStarted: boolean) =>
   `stage NOT IN (${quoted(
     organizationStages.filter(
       (stage) =>

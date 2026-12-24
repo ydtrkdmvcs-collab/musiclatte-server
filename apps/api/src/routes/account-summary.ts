@@ -29,6 +29,7 @@ export function registerAccountSummaryRoute(app: FastifyInstance, service: Sessi
   app.get<{ Reply: AccountSummaryResponse }>(
     '/api/v1/account/summary',
     {
+      attachValidation: true,
       schema: {
         querystring: accountSummaryQuerySchema,
         response: { 200: accountSummaryResponseSchema },

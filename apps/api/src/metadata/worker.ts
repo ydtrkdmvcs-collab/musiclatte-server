@@ -139,8 +139,8 @@ export function createMetadataWorker(options: MetadataWorkerOptions) {
         // A lost receipt or any failure after publish authorization must be classified under the OS lock.
         if (['prepared', 'file_saved', 'reflecting'].includes(work.stage)) return true;
         const code = error instanceof Error ? error.message : 'write_failed';
-        if (!claim.recovering && work.stage === 'preparing') {
-          if (code === 'file_busy') {
+        if (!claim.recovering) {
+          if (code === 'file_busy' && work.stage === 'preparing') {
             repo.requeue(claim, fileBusyRetryMs);
             return true;
           }

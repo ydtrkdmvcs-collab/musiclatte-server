@@ -36,9 +36,9 @@ If the creation response is lost, list token IDs/names/timestamps, revoke the un
 
 ## Authentication boundary
 
-Only the exact `mlpat_` prefix selects the separate PAT verifier. Explicit metadata consumers use `verifyMetadataPrincipal`; they do not fabricate a session. Every PAT verification rechecks current upstream identity and library access plus stored expiry, revocation and policy revision before/after network I/O. Wrong identity/authentication invalidates the PAT (401), insufficient permission returns 403, and transient upstream failure returns 503 without revocation.
+Only the exact `mlpat_` prefix selects the separate PAT verifier. Routes reach it through the shared entrance (`withMetadataPrincipal`, or `withAccessToken` where only a PAT is accepted; see `auth-api.md` for its order of checks); they do not fabricate a session. Every PAT verification rechecks current upstream identity and library access plus stored expiry, revocation and policy revision before/after network I/O. Wrong identity/authentication invalidates the PAT (401), insufficient permission returns 403, and transient upstream failure returns 503 without revocation.
 
-S01 exposes token management only. P4 metadata routes still reject PATs until S02's adapter exists; curation is not advertised. Session, scan, imports, playlists and restoration do not accept PAT authentication. Cookie+Authorization and duplicate credentials are rejected. Token query parameters are not supported.
+S01 exposes token management only. P4 metadata routes still reject PATs until S02's adapter exists; curation is not advertised. Session, scan, imports, playlists and restoration do not accept PAT authentication. Cookie+Authorization and duplicate credentials are rejected. A `token` query parameter is answered with 400 `invalid_request`.
 
 Web logout does not revoke independently issued PATs. Global authorization-policy invalidation revokes both session and PAT credentials. Offline restore follows the user's 2026-09-09 decision: retain the existing session restoration behavior, revoke restored PATs and rotate a separate automation credential epoch. S02 connects job-grant invalidation to that same restore boundary. Old automation cursors cannot be reused; audit metadata is retained.
 

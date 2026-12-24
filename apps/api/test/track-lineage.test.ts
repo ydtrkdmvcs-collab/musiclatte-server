@@ -471,11 +471,47 @@ describe('track lineage', () => {
       'kept',
       { displaces: 'kept', stall: true },
     );
+    // Only work that nobody can finish leaves its track to another move.
+    s.db
+      .prepare(
+        "UPDATE organization_items SET stage='recovery_required',next_owner='references',error_code='permission_changed',encrypted_job_grant=NULL,grant_epoch=NULL,lease_owner=NULL,lease_expires_at=NULL WHERE stage='migrating_references'",
+      )
+      .run();
     s.organize(replacement, 'final', {
       targetKey: 'jojo-music/account/ID3-managed/Artist/Album/02 - Title.mp3',
     });
 
     expect(s.lineage.trace('kept', 'final')!.predecessorTrackIds).toEqual(['kept']);
     expect(s.lineage.trace('replacement', 'final')).toBeNull();
+  });
+
+  /** Someone who still holds an old ID asks where that song is now. */
+  it('should name the current ID of the track that last held an ID', async () => {
+    const s = await setup();
+    const elsewhere = 'jojo-music/account/ID3-managed/Artist/Album/02 - Title.mp3';
+    const first = s.organize(s.track('a', 'jojo-music/account/Legacy/a.mp3'), 'b');
+    expect(s.lineage.currentTrackId('a')).toBe('b');
+    expect(s.lineage.currentTrackId('b')).toBeNull();
+    expect(s.lineage.currentTrackId('unknown')).toBeNull();
+    // The song can be played as soon as it has its new ID, long before its favorites follow.
+    s.organize(first, 'c', { targetKey: elsewhere, stall: true });
+    expect(['a', 'b'].map((id) => s.lineage.currentTrackId(id))).toEqual(['c', 'c']);
+    // Another song that takes the ID over is the one that the ID means from then on.
+    s.organize(s.track('d', 'jojo-music/account/Legacy/d.mp3'), 'a');
+    expect(s.lineage.currentTrackId('a')).toBeNull();
+    expect(s.lineage.currentTrackId('b')).toBe('c');
+  });
+
+  it('should name the track that replaced a displaced one, and nothing for a deleted one', async () => {
+    const s = await setup();
+    s.track('kept', target);
+    const replacement = s.organize(
+      s.track('better', 'jojo-music/account/Legacy/better.mp3'),
+      'managed',
+      { displaces: 'kept' },
+    );
+    expect(s.lineage.currentTrackId('kept')).toBe('managed');
+    s.remove(replacement);
+    expect(['kept', 'better'].map((id) => s.lineage.currentTrackId(id))).toEqual([null, null]);
   });
 });

@@ -6,7 +6,12 @@ import {
   type ImportRetryRequest,
   type ImportListQuery,
 } from '@musiclatte/contracts';
-import { verifyAgain, withSession, type VerifiedSession } from '../auth/authenticated-request.js';
+import {
+  verifyAgain,
+  withSession,
+  type RequestRules,
+  type VerifiedSession,
+} from '../auth/authenticated-request.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import { createImportService } from '../imports/import-service.js';
 
@@ -31,14 +36,13 @@ function registerRoutes(app: FastifyInstance, service: SessionService) {
   ): Promise<T> {
     const validate = () => {
       if (
-        request.validationError ||
         (request.method === 'DELETE' && request.body !== undefined) ||
         (request.url.split('?')[0] !== '/api/v1/imports' && request.url.includes('?')) ||
         (request.method === 'POST' && request.url.includes('?'))
       )
         throw new ApiError(400, 'invalid_request');
     };
-    const rules = { write, cookieOnly: write, validate };
+    const rules: RequestRules = { write, ...(write ? { accepts: ['cookie'] } : {}), validate };
     return withSession(service, request, reply, rules, async (verified, signal) => {
       const result = work(verified);
       await verifyAgain(service, verified, signal);

@@ -28,6 +28,7 @@ const snapshot: MetadataTagSnapshot = {
     year: '2026',
     genre: ['Pop'],
   },
+  originalDate: null,
   coverFrames: [],
   lyricsFrames: [],
   fullDigest: 'f'.repeat(64),

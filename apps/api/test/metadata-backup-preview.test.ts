@@ -33,6 +33,7 @@ it('should backfill safe original summaries and defer corrupt backups', async ()
         genre: [],
       },
       lyricsFrames: [],
+      originalDate: null,
       coverFrames: [],
       audio: { privatePayload: 'never publish' },
     } as unknown as MetadataTagSnapshot);

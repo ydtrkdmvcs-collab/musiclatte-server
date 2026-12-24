@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { parseMixJson } from '@musiclatte/contracts';
-import { cookieMutation, requireJSON } from '../auth/csrf.js';
-import { requiredCredentials } from '../auth/guards.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
+import { withoutQuery } from '../auth/authenticated-request.js';
 import { libraryRead } from '../music/library-service.js';
 import { createListeningService, type ListeningQuery } from '../listening/service.js';
 export function registerListeningRoutes(app: FastifyInstance, service: SessionService) {
@@ -21,12 +20,12 @@ export function registerListeningRoutes(app: FastifyInstance, service: SessionSe
       },
     );
     scope.post('/api/v1/listening/events', async (request, reply) => {
-      const auth = requiredCredentials(request, service);
-      requireJSON(request);
-      if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-      if (Object.keys(request.query as object).length) throw new ApiError(400, 'invalid_request');
-      const result = await libraryRead(service, request, reply, async (_upstream, signal, v) =>
-        listening.record(v, request.body, signal),
+      const result = await libraryRead(
+        service,
+        request,
+        reply,
+        async (_upstream, signal, v) => listening.record(v, request.body, signal),
+        { write: true, validate: () => withoutQuery(request) },
       );
       return reply.code(201).send(result);
     });
@@ -53,7 +52,6 @@ export function registerListeningRoutes(app: FastifyInstance, service: SessionSe
         },
         async (request, reply) =>
           libraryRead(service, request, reply, async (_upstream, signal, v) => {
-            if (request.validationError) throw new ApiError(400, 'invalid_request');
             return listening.list(v, purpose, request.query, signal);
           }),
       );

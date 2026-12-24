@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCurationMutationContext } from '../../../tests/support/curation-mutation-harness.js';
@@ -83,6 +90,7 @@ async function makeSUT(
   return {
     c,
     worker,
+    privateRoot,
     fileIdentity: String(
       db.prepare('SELECT file_identity FROM metadata_items').get()!.file_identity,
     ),
@@ -141,6 +149,62 @@ describe('metadata worker and the shared file fence', () => {
       expect(s.item()).toEqual({ stage: 'file_saved', error_code: null });
     },
   );
+
+  /** The last permission check comes after the backup and the candidate have been written. */
+  it('waits when gonic does not answer the permission check before the file is replaced', async () => {
+    const s = await makeSUT((call) => {
+      if (call === 2) throw new SubsonicError('network');
+    });
+    const before = s.bytes();
+    await s.worker.runOnce();
+    expect(s.item()).toEqual({ stage: 'queued', error_code: null });
+    expect(s.bytes()).toEqual(before);
+    expect(s.dirty()).toBe(0);
+
+    s.c.setNow(s.c.clock() + 60_000);
+    await s.worker.runOnce();
+
+    expect(s.item()).toEqual({ stage: 'file_saved', error_code: null });
+    expect(s.bytes()).not.toEqual(before);
+    expect(readdirSync(join(s.c.musicRoot, 'imports')).join()).not.toContain('metadata-pending');
+  });
+
+  it.each(['damaged', 'missing'])('does not run again with a %s backup', async (state) => {
+    const s = await makeSUT((call) => {
+      if (call === 2) throw new SubsonicError('network');
+    });
+    const before = s.bytes();
+    await s.worker.runOnce();
+    const backup = join(
+      s.privateRoot,
+      readdirSync(s.privateRoot).find((name) => name.endsWith('.backup'))!,
+    );
+    if (state === 'damaged') appendFileSync(backup, 'damage');
+    else rmSync(backup);
+    s.c.setNow(s.c.clock() + 60_000);
+    await s.worker.runOnce();
+    expect(s.item()).toEqual(
+      state === 'damaged'
+        ? { stage: 'recovery_required', error_code: 'write_uncertain' }
+        : { stage: 'failed', error_code: 'write_failed' },
+    );
+    expect(s.bytes()).toEqual(before);
+  });
+
+  it('gives the file up when someone changed it while the edit waited', async () => {
+    const s = await makeSUT((call) => {
+      if (call === 2) throw new SubsonicError('network');
+    });
+    await s.worker.runOnce();
+    const source = join(s.c.musicRoot, 'imports/source.mp3');
+    appendFileSync(source, 'external-synthetic-change');
+    const changed = s.bytes();
+    s.c.setNow(s.c.clock() + 60_000);
+    await s.worker.runOnce();
+    expect(s.item()).toEqual({ stage: 'conflict', error_code: 'revision_conflict' });
+    expect(s.bytes()).toEqual(changed);
+    expect(readdirSync(join(s.c.musicRoot, 'imports')).join()).not.toContain('metadata-pending');
+  });
 
   it('stops waiting for gonic a day after the edit was accepted', async () => {
     const s = await makeSUT(() => {

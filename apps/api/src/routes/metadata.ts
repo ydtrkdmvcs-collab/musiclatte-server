@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   metadataRequestSchemas as schemas,
   metadataResponseSchemas as responses,
@@ -7,7 +7,11 @@ import {
   automationJobRequestSchema,
 } from '@musiclatte/contracts';
 import { createAutomationService } from '../curation/automation-service.js';
-import { cookieMutation, cookieOriginMutation, requireJSON } from '../auth/csrf.js';
+import {
+  withMetadataPrincipal,
+  type CredentialKind,
+  type RequestRules,
+} from '../auth/authenticated-request.js';
 import { requiredCredentials } from '../auth/guards.js';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import { createMetadataService, type MetadataService } from '../metadata/service.js';
@@ -15,16 +19,17 @@ import { metadataErrors } from '../metadata/provider.js';
 import { createMetadataChangesService } from '../metadata/changes-service.js';
 import { proxyMedia } from '../media/proxy.js';
 import type { VerifiedMetadataSession } from '../metadata/resolver.js';
-import {
-  verifyMetadataPrincipal,
-  revalidateMetadataPrincipal,
-  isTokenPrincipal,
-} from '../auth/metadata-principal.js';
+
+const writeScopes = ['metadata:read', 'metadata:write'] as const;
 
 export function registerMetadataRoutes(app: FastifyInstance, service: SessionService) {
   let metadata: MetadataService | undefined;
   let automation: ReturnType<typeof createAutomationService> | undefined;
   const getService = () => (metadata ??= createMetadataService(service));
+  const read = {};
+  const sessionRead = { accepts: ['cookie', 'bearer'] as CredentialKind[] };
+  const browserWrite = { write: true, accepts: ['cookie'] as CredentialKind[] };
+  const write = { write: true, accepts: ['cookie', 'access_token'] as CredentialKind[] };
   app.post<{ Params: { id: string }; Body: { operationId: string; itemIds: string[] } }>(
     '/api/v1/metadata-jobs/:id/rechecks',
     {
@@ -40,7 +45,9 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       reply
         .code(202)
         .send(
-          await boundary(request, 'pat', (m, v) => m.recheck(v, request.params.id, request.body)),
+          await boundary(request, reply, write, (m, v) =>
+            m.recheck(v, request.params.id, request.body),
+          ),
         ),
   );
   app.get<{ Querystring: { cursor?: string; limit?: string } }>(
@@ -49,8 +56,8 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       attachValidation: true,
       schema: { querystring: schemas.list, response: { 200: responses.changes } },
     },
-    (request) =>
-      boundary(request, false, (m, v) =>
+    (request, reply) =>
+      boundary(request, reply, read, (m, v) =>
         createMetadataChangesService(service, m.provider).list(v, request.query),
       ),
   );
@@ -73,6 +80,7 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       },
     },
     async (request, reply) => {
+      requiredCredentials(request, service);
       if (request.validationError) throw new ApiError(400, 'invalid_request');
       return proxyMedia(service, request, reply, 'cover', request.params.id, {
         freshCover: true,
@@ -87,28 +95,24 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       });
     },
   );
-  async function boundary<T>(
+  /** Work on metadata, for an account that still has the permission when the work is done. */
+  function boundary<T, Input = void>(
     request: FastifyRequest,
-    mutation: boolean | 'pat',
-    work: (metadata: MetadataService, verified: VerifiedMetadataSession) => Promise<T>,
+    reply: FastifyReply,
+    rules: RequestRules<Input>,
+    work: (
+      metadata: MetadataService,
+      verified: VerifiedMetadataSession,
+      input: Input,
+    ) => Promise<T>,
   ): Promise<T> {
-    const auth = requiredCredentials(request, service);
-    if (mutation) {
-      if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-      else if (mutation === 'pat' && auth.scheme === 'bearer' && auth.token.startsWith('mlpat_'))
-        requireJSON(request);
-      else throw new ApiError(403, 'forbidden');
-    }
-    if (request.validationError) throw new ApiError(400, 'invalid_request');
-    const verified =
-      mutation === 'pat'
-        ? await verifyMetadataPrincipal(request, service, ['metadata:read', 'metadata:write'])
-        : await verifyMetadataPrincipal(request, service);
-    if (isTokenPrincipal(verified) && request.url.split('?')[0]!.endsWith('/restore-preview'))
-      throw new ApiError(403, 'forbidden');
-    const result = await metadataErrors(() => work(getService(), verified));
-    await revalidateMetadataPrincipal(service, verified);
-    return result;
+    return withMetadataPrincipal(
+      service,
+      request,
+      reply,
+      { ...rules, confirm: true, ...(rules.write ? { scopes: writeScopes } : {}) },
+      (principal, _signal, input) => metadataErrors(() => work(getService(), principal, input)),
+    );
   }
   app.get<{ Params: { id: string } }>(
     '/api/v1/tracks/:id/metadata',
@@ -120,13 +124,13 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
         response: { 200: responses.snapshot },
       },
     },
-    (request) => boundary(request, false, (m, v) => m.read(v, request.params.id)),
+    (request, reply) => boundary(request, reply, read, (m, v) => m.read(v, request.params.id)),
   );
   app.get<{ Params: { id: string; frameId: string } }>(
     '/api/v1/tracks/:id/metadata/cover/:frameId',
     { attachValidation: true, schema: { params: schemas.frameParams, querystring: schemas.empty } },
     async (request, reply) => {
-      const image = await boundary(request, false, (m, v) =>
+      const image = await boundary(request, reply, read, (m, v) =>
         m.frame(v, request.params.id, request.params.frameId),
       );
       return reply
@@ -147,7 +151,7 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
         response: { 200: responses.preview },
       },
     },
-    (request) => boundary(request, 'pat', (m, v) => m.preview(v, request.body)),
+    (request, reply) => boundary(request, reply, write, (m, v) => m.preview(v, request.body)),
   );
   app.get<{ Params: { id: string; itemId: string } }>(
     '/api/v1/metadata-jobs/:id/items/:itemId/intent',
@@ -164,8 +168,10 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
         response: { 200: schemas.preview },
       },
     },
-    (request) =>
-      boundary(request, false, (m, v) => m.intent(v, request.params.id, request.params.itemId)),
+    (request, reply) =>
+      boundary(request, reply, read, (m, v) =>
+        m.intent(v, request.params.id, request.params.itemId),
+      ),
   );
   app.get<{ Params: { id: string; itemId: string } }>(
     '/api/v1/metadata-jobs/:id/items/:itemId/restore-preview',
@@ -181,8 +187,8 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
         querystring: schemas.empty,
       },
     },
-    (request) =>
-      boundary(request, false, (m, v) =>
+    (request, reply) =>
+      boundary(request, reply, sessionRead, (m, v) =>
         m.restorePreview(v, request.params.id, request.params.itemId),
       ),
   );
@@ -197,27 +203,24 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       },
     },
     async (request, reply) => {
-      const auth = requiredCredentials(request, service);
       const auto =
         !!request.body && typeof request.body === 'object' && 'automation' in request.body;
-      if (!auto) {
-        if (auth.scheme !== 'cookie') throw new ApiError(403, 'forbidden');
+      if (!auto)
         return reply
           .code(202)
-          .send(await boundary(request, true, (m, v) => m.submit(v, request.body)));
-      }
-      if (auth.scheme === 'cookie') cookieMutation(request, service, auth.token);
-      else requireJSON(request);
-      const principal = await verifyMetadataPrincipal(request, service, [
-        'metadata:read',
-        'metadata:write',
-      ]);
-      if (request.validationError) throw new ApiError(400, 'invalid_request');
-      const result = await metadataErrors(() =>
-        (automation ??= createAutomationService(service)).submitAutomationJob(
-          principal,
-          request.body as AutomationJobRequest,
-        ),
+          .send(await boundary(request, reply, browserWrite, (m, v) => m.submit(v, request.body)));
+      const result = await withMetadataPrincipal(
+        service,
+        request,
+        reply,
+        { write: true, scopes: writeScopes },
+        (principal) =>
+          metadataErrors(() =>
+            (automation ??= createAutomationService(service)).submitAutomationJob(
+              principal,
+              request.body as AutomationJobRequest,
+            ),
+          ),
       );
       return reply.code('dryRun' in result ? 200 : result.job ? 202 : 422).send(result);
     },
@@ -228,7 +231,7 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       attachValidation: true,
       schema: { querystring: schemas.list, response: { 200: responses.list } },
     },
-    (request) => boundary(request, false, (m, v) => m.list(v, request.query)),
+    (request, reply) => boundary(request, reply, read, (m, v) => m.list(v, request.query)),
   );
   app.get<{ Params: { id: string } }>(
     '/api/v1/metadata-jobs/:id',
@@ -239,7 +242,7 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
         querystring: schemas.empty,
       },
     },
-    (request) => boundary(request, false, (m, v) => m.detail(v, request.params.id)),
+    (request, reply) => boundary(request, reply, read, (m, v) => m.detail(v, request.params.id)),
   );
   app.post<{
     Params: { id: string };
@@ -260,7 +263,9 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       reply
         .code(202)
         .send(
-          await boundary(request, 'pat', (m, v) => m.retry(v, request.params.id, request.body)),
+          await boundary(request, reply, write, (m, v) =>
+            m.retry(v, request.params.id, request.body),
+          ),
         ),
   );
   app.post<{
@@ -281,14 +286,18 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
       reply
         .code(202)
         .send(
-          await boundary(request, true, (m, v) => m.restore(v, request.params.id, request.body)),
+          await boundary(request, reply, browserWrite, (m, v) =>
+            m.restore(v, request.params.id, request.body),
+          ),
         ),
   );
   app.get<{ Params: { id: string } }>(
     '/api/v1/metadata-covers/:id',
     { attachValidation: true, schema: { params: schemas.params, querystring: schemas.empty } },
     async (request, reply) => {
-      const image = await boundary(request, false, (m, v) => m.covers.read(v, request.params.id));
+      const image = await boundary(request, reply, read, (m, v) =>
+        m.covers.read(v, request.params.id),
+      );
       return reply
         .header('Cache-Control', 'private, no-store')
         .header('X-Content-Type-Options', 'nosniff')
@@ -310,21 +319,19 @@ export function registerMetadataRoutes(app: FastifyInstance, service: SessionSer
         schema: { querystring: schemas.empty, response: { 201: responses.upload } },
       },
       async (request, reply) => {
-        const auth = requiredCredentials(request, service);
-        const pat = auth.token.startsWith('mlpat_');
-        if (auth.scheme !== 'cookie' && !pat) throw new ApiError(403, 'forbidden');
-        // Raw image uploads use the identical cookie/Origin/CSRF guard, with an explicit media-type gate.
-        const mime = request.headers['content-type'];
-        if (!['image/jpeg', 'image/png'].includes(String(mime)) || !Buffer.isBuffer(request.body))
-          throw new ApiError(415, 'invalid_request');
-        if (!pat) cookieOriginMutation(request, service, auth.token);
-        else await verifyMetadataPrincipal(request, service, ['metadata:read', 'metadata:write']);
-        const operation = request.headers['x-operation-id'];
-        const library = request.headers['x-metadata-library-id'];
-        if (request.validationError || typeof operation !== 'string' || typeof library !== 'string')
-          throw new ApiError(400, 'invalid_request');
-        const result = await boundary(request, false, (m, v) =>
-          m.covers.upload(v, library, operation, String(mime), request.body),
+        const upload = () => {
+          const operation = request.headers['x-operation-id'];
+          const library = request.headers['x-metadata-library-id'];
+          if (typeof operation !== 'string' || typeof library !== 'string')
+            throw new ApiError(400, 'invalid_request');
+          return { operation, library, mime: String(request.headers['content-type']) };
+        };
+        const result = await boundary(
+          request,
+          reply,
+          { ...write, body: ['image/jpeg', 'image/png'], validate: upload },
+          (m, v, { operation, library, mime }) =>
+            m.covers.upload(v, library, operation, mime, request.body),
         );
         return reply.code(201).send(result);
       },

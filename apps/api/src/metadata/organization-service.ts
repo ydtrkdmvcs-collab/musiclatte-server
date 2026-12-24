@@ -23,7 +23,11 @@ import {
 import type { verifyAccessTokenPrincipal } from '../auth/metadata-principal.js';
 import { createMetadataProvider, metadataErrors, metadataReady } from './provider.js';
 import { planOrganizationPath } from './organization-path.js';
-import { createOrganizationRepository } from '../storage/organization-repository.js';
+import {
+  createOrganizationRepository,
+  OrganizationRefusal,
+} from '../storage/organization-repository.js';
+import type { OrganizationIntent } from '../storage/organization-intent.js';
 import { createMetadataJobAuthorizer } from '../auth/metadata-job-authorizer.js';
 import { curationSnapshot } from '../curation/reconciliation.js';
 import { createOrganizationCandidates } from './organization-candidates.js';
@@ -35,7 +39,6 @@ import { createOrganizationSelectionRepository } from '../storage/organization-s
 import { defaultOrganizationSelectionLimits } from '../automation/config.js';
 import { captureMetadataReferences, decodeMetadataReferences } from './reference-check.js';
 import { restoreMetadataReferencesForSuccessor } from './reference-restoration.js';
-import { transientSqliteContention } from '../storage/sqlite-contention.js';
 import { createTrackLineage } from '../storage/track-lineage.js';
 
 type Principal = Awaited<ReturnType<typeof verifyAccessTokenPrincipal>>;
@@ -104,6 +107,15 @@ export function createOrganizationService(service: SessionService) {
       principal.policyRevision,
     ]),
   });
+  /** What the stored state does not admit is the client's to resolve, never a server fault. */
+  const stored = <T>(work: () => T): T => {
+    try {
+      return work();
+    } catch (error) {
+      if (!(error instanceof OrganizationRefusal)) throw error;
+      throw new ApiError(error.code === 'conflict' ? 409 : 404, error.code);
+    }
+  };
   const publicJob = (job: NonNullable<ReturnType<typeof repository.getJob>>) => ({
     id: job.id,
     itemId: job.item.itemId,
@@ -167,10 +179,9 @@ export function createOrganizationService(service: SessionService) {
     principal: Principal,
     body: OrganizationJobRequest,
     expectedStatus: 'ready' | 'no_op',
-    operationIdHash: string,
-    requestHash: string,
+    request: Pick<OrganizationIntent, 'identityKey' | 'operationIdHash' | 'requestHash'>,
     ids: { id: string; itemId: string },
-  ) => {
+  ): Promise<OrganizationIntent> => {
     const { file, snapshot, plan } = await metadataErrors(() => inspect(principal, body));
     if (plan.status !== expectedStatus) throw new ApiError(422, 'invalid_request');
     const metadataItem = db
@@ -221,10 +232,8 @@ export function createOrganizationService(service: SessionService) {
     await revalidateMetadataPrincipal(service, principal);
     return {
       ...ids,
-      identityKey: principal.actorIdentityKey,
+      ...request,
       libraryId: file.libraryId,
-      operationIdHash,
-      requestHash,
       actorTokenId: principal.accessToken.id,
       policyRevision: principal.policyRevision,
       policyVersion: 'id3-managed-v1' as const,
@@ -476,63 +485,42 @@ export function createOrganizationService(service: SessionService) {
       };
     },
     async submit(principal: Principal, body: OrganizationJobRequest) {
-      const operationIdHash = hash('operation', [
-        metadataCredentialFingerprint(principal),
-        body.operationId,
-      ]);
-      const requestHash = hash('request', body);
-      const replay = db
-        .prepare(
-          'SELECT id,request_hash FROM organization_jobs WHERE identity_key=? AND operation_id_hash=?',
-        )
-        .get(principal.actorIdentityKey, operationIdHash);
-      const replayJob = replay
-        ? repository.getJob(String(replay.id), principal.actorIdentityKey)
-        : null;
-      if (replay) {
-        if (replay.request_hash !== requestHash) throw new ApiError(409, 'conflict');
-        if (
-          !replayJob ||
-          replayJob.item.stage !== 'failed' ||
-          !transientSqliteContention(replayJob.item.errorCode) ||
-          replayJob.item.newTrackId !== null
-        )
-          return {
-            schemaVersion: 1 as const,
-            job: publicJob(scopedJob(principal, String(replay.id))),
-          };
-      }
-      const intent = await validatedIntent(principal, body, 'ready', operationIdHash, requestHash, {
-        id: replayJob?.id ?? randomUUID(),
-        itemId: replayJob?.item.itemId ?? randomUUID(),
+      const request = {
+        identityKey: principal.actorIdentityKey,
+        operationIdHash: hash('operation', [
+          metadataCredentialFingerprint(principal),
+          body.operationId,
+        ]),
+        requestHash: hash('request', body),
+      };
+      const prior = stored(() => repository.accepted(request));
+      if (prior && !prior.requeue)
+        return { schemaVersion: 1 as const, job: publicJob(scopedJob(principal, prior.job.id)) };
+      const intent = await validatedIntent(principal, body, 'ready', request, {
+        id: prior?.job.id ?? randomUUID(),
+        itemId: prior?.job.item.itemId ?? randomUUID(),
       });
       const grant = grants.createOrganizationGrant(principal, intent);
-      const job = repository.createOrReplay({ ...intent, ...grant });
+      const job = stored(() => repository.createOrReplay({ ...intent, ...grant }));
       return { schemaVersion: 1 as const, job: publicJob(job) };
     },
     async adoptNoOp(principal: Principal, body: OrganizationJobRequest) {
-      const operationIdHash = hash('no-op-operation', [
-        metadataCredentialFingerprint(principal),
-        body.operationId,
-      ]);
-      const requestHash = hash('no-op-request', body);
-      const replay = db
-        .prepare(
-          'SELECT id,request_hash FROM organization_jobs WHERE identity_key=? AND operation_id_hash=?',
-        )
-        .get(principal.actorIdentityKey, operationIdHash);
-      if (replay) {
-        if (replay.request_hash !== requestHash) throw new ApiError(409, 'conflict');
-        return {
-          schemaVersion: 1 as const,
-          job: publicJob(scopedJob(principal, String(replay.id))),
-        };
-      }
-      const intent = await validatedIntent(principal, body, 'no_op', operationIdHash, requestHash, {
+      const request = {
+        identityKey: principal.actorIdentityKey,
+        operationIdHash: hash('no-op-operation', [
+          metadataCredentialFingerprint(principal),
+          body.operationId,
+        ]),
+        requestHash: hash('no-op-request', body),
+      };
+      const prior = stored(() => repository.accepted(request));
+      if (prior)
+        return { schemaVersion: 1 as const, job: publicJob(scopedJob(principal, prior.job.id)) };
+      const intent = await validatedIntent(principal, body, 'no_op', request, {
         id: randomUUID(),
         itemId: randomUUID(),
       });
-      const job = repository.createOrReplayNoOp(intent);
+      const job = stored(() => repository.createOrReplayNoOp(intent));
       return { schemaVersion: 1 as const, job: publicJob(job) };
     },
     detail(principal: Principal, id: string) {
@@ -542,15 +530,17 @@ export function createOrganizationService(service: SessionService) {
       const job = scopedJob(principal, id);
       const requestHash = hash('retry-request', [id, body]);
       await revalidateMetadataPrincipal(service, principal);
-      const result = repository.requestRetry({
-        itemId: job.item.itemId,
-        identityKey: principal.actorIdentityKey,
-        operationIdHash: hash('retry-operation', [
-          metadataCredentialFingerprint(principal),
-          body.operationId,
-        ]),
-        requestHash,
-      });
+      const result = stored(() =>
+        repository.requestRetry({
+          itemId: job.item.itemId,
+          identityKey: principal.actorIdentityKey,
+          operationIdHash: hash('retry-operation', [
+            metadataCredentialFingerprint(principal),
+            body.operationId,
+          ]),
+          requestHash,
+        }),
+      );
       return { schemaVersion: 1 as const, job: publicJob(result) };
     },
     async approveTargetReplacement(
@@ -560,7 +550,7 @@ export function createOrganizationService(service: SessionService) {
     ) {
       const job = scopedJob(principal, id);
       await revalidateMetadataPrincipal(service, principal);
-      try {
+      stored(() =>
         repository.approveTargetReplacement({
           itemId: job.item.itemId,
           operationIdHash: hash('target-replacement-operation', [
@@ -571,12 +561,8 @@ export function createOrganizationService(service: SessionService) {
           displacedTrackId: body.displacedTrackId,
           backupReceiptDigest: body.backupReceiptDigest,
           referenceSnapshotDigests: body.referenceSnapshotDigests,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message === 'conflict')
-          throw new ApiError(409, 'conflict');
-        throw error;
-      }
+        }),
+      );
       return {
         schemaVersion: 1 as const,
         job: publicJob(scopedJob(principal, id)),

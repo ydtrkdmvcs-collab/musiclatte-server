@@ -18,6 +18,8 @@ The standard adapter now preserves optional `genre`. Projection evidence separat
 file fields from standard index fields and file-only albumArtist/lyrics. gonic's scalar artist
 and genre projections can represent one of multiple file values; their full arrays are not
 claimed as standard verification. Empty title falls back to the filename including extension.
+gonic takes the year from the original release date (TORY, TDOR) when the file has one, so the year
+is verified against that date. The date itself is read only and is not part of any response.
 An absent artist or album is shown as `Unknown Artist` or `Unknown Album`, or as an album artist.
 Both sides are trimmed and compared in Unicode NFC. Missing standard values do not count
 as positive evidence. Mixed folder albums can report another track's album metadata and remain
@@ -30,9 +32,8 @@ for every job, and any mismatch in a field that the job did change still blocks 
 When gonic itself refuses the stored credential, the edit ends as `recovery_required` with
 `permission_changed`. An outage, or an HTTP error from a proxy, is retried. An edit that cannot ask
 gonic before it touches the file goes back to `queued`, tries again every 30 seconds and ends as
-`failed` a day after it was accepted. Permission is asked
-once more when the backup and the candidate exist; an outage in those seconds ends the edit as
-`failed` with the file unchanged, and the user can submit it again.
+`failed` a day after it was accepted. Permission is asked once more when the backup and the candidate
+exist, and an outage in those seconds is handled the same way: the next attempt keeps the backup.
 
 A changed song ID, ordered occurrence/star mismatch or missing baseline is `reference_conflict`.
 The candidate ID is not made a new available MediaLink and no playlists, stars or aliases are

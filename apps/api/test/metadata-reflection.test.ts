@@ -20,6 +20,7 @@ const snapshot = {
     year: '2028-02-29',
     genre: ['Synthetic'],
   },
+  originalDate: null,
   coverFrames: [
     {
       pictureType: 3,
@@ -92,6 +93,7 @@ describe('metadata reflection', () => {
         year: null,
         genre: [],
       },
+      originalDate: null,
       coverFrames: [],
     };
     const fallback = {

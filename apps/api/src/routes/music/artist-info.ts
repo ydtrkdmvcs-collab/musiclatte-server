@@ -8,6 +8,7 @@ export function registerArtistInfoRoute(app: FastifyInstance, service: SessionSe
   app.get<{ Params: { id: string } }>(
     '/api/v1/music/artists/:id/info',
     {
+      attachValidation: true,
       schema: {
         params: musicIdSchema,
         querystring: musicQuerySchemas.empty,

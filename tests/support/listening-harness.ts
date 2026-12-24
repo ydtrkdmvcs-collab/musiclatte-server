@@ -5,9 +5,20 @@ export async function createListeningContext(scrobble = true, enabled = true) {
   const ctx = await createTestContext();
   let now = Date.parse('2026-09-09T00:10:00.000Z');
   const repository = createListeningRepository({ database: ctx.storage.db, clock: () => now });
+  /** Old ID to current ID, as the ledger of moves would answer. */
+  const moved = new Map<string, string>();
   const app = createApp({
     ...ctx.options,
-    ...(enabled ? { listening: { repository, scrobble, clock: () => now } } : {}),
+    ...(enabled
+      ? {
+          listening: {
+            repository,
+            scrobble,
+            clock: () => now,
+            successorOf: (songId: string) => moved.get(songId) ?? null,
+          },
+        }
+      : {}),
   });
   const login = await ctx.login();
   const headers = {
@@ -19,6 +30,7 @@ export async function createListeningContext(scrobble = true, enabled = true) {
     ...ctx,
     app,
     repository,
+    moved,
     headers,
     advance(ms: number) {
       now += ms;

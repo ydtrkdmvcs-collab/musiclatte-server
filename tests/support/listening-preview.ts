@@ -20,7 +20,7 @@ const options = {
   origin: `http://127.0.0.1:${webPort}`,
   secureCookies: false,
   sessions: c.storage.sessionsFor(c.storage.db, 3600000),
-  listening: { repository, scrobble: true, clock: Date.now },
+  listening: { repository, scrobble: true, clock: Date.now, successorOf: () => null },
 };
 const app = createApp(options);
 const service = createSessionService(options);

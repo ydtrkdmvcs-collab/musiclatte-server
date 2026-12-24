@@ -59,7 +59,7 @@ current digest itself. `storage/library-file-occupancy.ts` owns this rule and
 
 An edit that finds the shared file fence held before it has written a backup returns to `queued`
 and is retried after a short delay (`next_reflection_at` holds the time of the next attempt). So
-does an edit that gonic does not answer in that phase: it is retried every 30 seconds and ends as
+does an edit that gonic does not answer before the file is replaced, with or without a backup: it is retried every 30 seconds and ends as
 `failed` with `write_failed` a day after it was accepted.
 
 The database cannot atomically commit a filesystem rename. Step 04 owns real backup durability,

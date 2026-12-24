@@ -35,6 +35,11 @@ ledger. Source media is streamed in bounded chunks. The pending suffix differs f
 illustrative `.pending` by retaining S03's private `.metadata-pending` contract; it remains a
 non-audio extension. S05 must verify that the actual gonic scanner ignores it.
 
+An edit that stopped before step 5 may run again under the same item ID. The helper then requires the
+journal to name the same file and preimage, verifies the backup, removes the earlier candidate and
+continues at step 3 with the existing backup. If the file changed meanwhile, it answers
+`revision_conflict`.
+
 On restart, recovery reacquires the same OS lock, verifies the backup and compares final bytes.
 Preimage means safe failure requiring a fresh user retry; a verified candidate means recover
 only the receipt and fsync the directory. Any other observation means `recovery_required`;

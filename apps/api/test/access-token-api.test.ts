@@ -272,7 +272,11 @@ describe('personal access token API', () => {
           })
         ).statusCode,
       ).toBe(400);
-      expect((await c.app.inject('/api/v1/access-tokens?token=hidden')).statusCode).toBe(400);
+      expect((await c.app.inject('/api/v1/access-tokens?token=hidden')).statusCode).toBe(401);
+      expect(
+        (await c.app.inject({ url: '/api/v1/access-tokens?token=hidden', headers: c.headers }))
+          .statusCode,
+      ).toBe(400);
       const cap = await c.app.inject({ url: '/api/v1/capabilities', headers: c.headers });
       expect(cap.json().features['automation.tokens']).toMatchObject({
         supported: true,

@@ -26,7 +26,12 @@ import {
 import { decodeMetadataReferences, type MetadataReferences } from '../metadata/reference-check.js';
 import { transientSqliteContention } from './sqlite-contention.js';
 import { createCurationClaims } from './curation-claims.js';
-import { metadataInProgress } from './library-file-occupancy.js';
+import { metadataInProgress, organizationHoldsFile } from './library-file-occupancy.js';
+import {
+  organizationIntentRows,
+  storedOrganizationIntent,
+  type OrganizationIntent,
+} from './organization-intent.js';
 
 type Row = Record<string, SQLOutputValue>;
 const stateOf = (row: Row): OrganizationState => ({
@@ -48,30 +53,13 @@ const integer = (value: unknown) => {
   return value;
 };
 
-export interface OrganizationIntent {
-  id: string;
-  itemId: string;
-  identityKey: string;
-  libraryId: string;
-  operationIdHash: string;
-  requestHash: string;
-  actorTokenId: string;
-  policyRevision: number;
-  policyVersion: 'id3-managed-v1';
-  metadataJobId: string;
-  metadataRevision: string;
-  sourceEvidence: readonly { url: string; kind: string; fields: readonly string[] }[];
-  mediaLinkId: string;
-  sourceKey: string;
-  targetKey: string;
-  oldTrackId: string;
-  fileIdentity: string;
-  audioIdentity: string;
-  encryptedJobGrant: string;
-  grantEpoch: string;
+/** The stored state does not admit what was asked for. */
+export class OrganizationRefusal extends Error {
+  constructor(readonly code: 'conflict' | 'not_found') {
+    super(code);
+  }
 }
-
-export type OrganizationNoOpIntent = Omit<OrganizationIntent, 'encryptedJobGrant' | 'grantEpoch'>;
+const conflict = () => new OrganizationRefusal('conflict');
 
 export interface OrganizationClaim {
   itemId: string;
@@ -299,7 +287,7 @@ export function createOrganizationRepository(options: {
       row.generation !== claim.generation ||
       Number(row.lease_expires_at) <= now()
     )
-      throw new Error('conflict');
+      throw conflict();
     return row;
   };
   const endAttempt = (
@@ -331,6 +319,84 @@ export function createOrganizationRepository(options: {
       nextOwner: state.nextOwner ?? null,
     });
     return decodeItem(rowFor(claim.itemId)!);
+  };
+  /** Remembers which managed file a downloaded song became, so it is not downloaded again. */
+  const bindManagedCopy = (itemId: string, mediaLinkId: string, managedKey: string) => {
+    const provenance = db
+      .prepare(
+        "SELECT source_id FROM import_items WHERE media_link_id=? AND stage IN ('registering','ready','duplicate') ORDER BY id LIMIT 1",
+      )
+      .get(mediaLinkId);
+    if (!provenance) return;
+    db.prepare(
+      'INSERT INTO organization_source_locations(media_link_id,source_id,managed_key,organization_item_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(media_link_id) DO UPDATE SET source_id=excluded.source_id,managed_key=excluded.managed_key,organization_item_id=excluded.organization_item_id,updated_at=excluded.updated_at',
+    ).run(mediaLinkId, text(provenance.source_id), managedKey, itemId, now());
+  };
+  /**
+   * The job that this request already has. `requeue` means that the same request may start it over:
+   * only the busy database stopped it, and its file was not moved.
+   */
+  const accepted = (
+    request: Pick<OrganizationIntent, 'identityKey' | 'operationIdHash' | 'requestHash'>,
+  ) => {
+    const row = db
+      .prepare(
+        'SELECT id,request_hash FROM organization_jobs WHERE identity_key=? AND operation_id_hash=?',
+      )
+      .get(request.identityKey, request.operationIdHash);
+    if (!row) return null;
+    if (row.request_hash !== request.requestHash) throw conflict();
+    const job = readJob(text(row.id), request.identityKey)!;
+    const requeue =
+      job.item.stage === 'failed' &&
+      transientSqliteContention(job.item.errorCode) &&
+      job.item.newTrackId === null;
+    return { job, requeue };
+  };
+  /** Two moves of one file would each take the other's result for a foreign change. */
+  const assertOnlyOrganization = (input: OrganizationIntent) => {
+    const other = db
+      .prepare(
+        `SELECT 1 FROM organization_items WHERE (media_link_id=? OR file_identity=?) AND id<>? AND ${organizationHoldsFile(false)} LIMIT 1`,
+      )
+      .get(input.mediaLinkId, input.fileIdentity, input.itemId);
+    if (other) throw conflict();
+  };
+  const acceptJob = (input: OrganizationIntent, timestamp: number) => {
+    if (
+      !input.id ||
+      !input.itemId ||
+      !hex(input.identityKey) ||
+      !hex(input.operationIdHash) ||
+      !hex(input.requestHash) ||
+      !hex(input.fileIdentity) ||
+      !hex(input.audioIdentity) ||
+      input.policyVersion !== 'id3-managed-v1' ||
+      !Number.isSafeInteger(input.policyRevision) ||
+      input.policyRevision < 1 ||
+      !Array.isArray(input.sourceEvidence) ||
+      Buffer.byteLength(JSON.stringify(input.sourceEvidence)) > 65536
+    )
+      throw new Error('invalid_organization_intent');
+    validateExistingRelativeKey(input.sourceKey);
+    validateRelativeKey(input.targetKey);
+    assertOnlyOrganization(input);
+    db.prepare(
+      'INSERT INTO organization_jobs(id,identity_key,library_id,operation_id_hash,request_hash,actor_token_id,policy_revision,policy_version,metadata_job_id,metadata_revision,source_evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+    ).run(
+      input.id,
+      input.identityKey,
+      input.libraryId,
+      input.operationIdHash,
+      input.requestHash,
+      input.actorTokenId,
+      input.policyRevision,
+      input.policyVersion,
+      input.metadataJobId,
+      input.metadataRevision,
+      JSON.stringify(input.sourceEvidence),
+      timestamp,
+    );
   };
   const acceptedAt = (itemId: string) =>
     integer(
@@ -520,98 +586,37 @@ export function createOrganizationRepository(options: {
         };
       });
     },
-    createOrReplay(input: OrganizationIntent) {
+    accepted,
+    createOrReplay(input: OrganizationIntent & { encryptedJobGrant: string; grantEpoch: string }) {
       return atomic(() => {
-        const replay = db
-          .prepare(
-            'SELECT id,request_hash FROM organization_jobs WHERE identity_key=? AND operation_id_hash=?',
-          )
-          .get(input.identityKey, input.operationIdHash);
-        if (replay) {
-          if (replay.request_hash !== input.requestHash) throw new Error('conflict');
-          const replayId = text(replay.id);
-          const job = db.prepare('SELECT * FROM organization_jobs WHERE id=?').get(replayId) as
-            Row | undefined;
-          const item = db
-            .prepare('SELECT * FROM organization_items WHERE job_id=?')
-            .get(replayId) as Row | undefined;
-          if (
-            job &&
-            item &&
-            item.stage === 'failed' &&
-            transientSqliteContention(item.error_code) &&
-            item.new_track_id === null
-          ) {
-            if (
-              input.id !== job.id ||
-              input.itemId !== item.id ||
-              input.identityKey !== job.identity_key ||
-              input.libraryId !== job.library_id ||
-              input.actorTokenId !== job.actor_token_id ||
-              input.policyRevision !== job.policy_revision ||
-              input.policyVersion !== job.policy_version ||
-              input.metadataJobId !== job.metadata_job_id ||
-              input.metadataRevision !== job.metadata_revision ||
-              JSON.stringify(input.sourceEvidence) !== job.source_evidence_json ||
-              input.mediaLinkId !== item.media_link_id ||
-              input.sourceKey !== item.source_key ||
-              input.targetKey !== item.target_key ||
-              input.oldTrackId !== item.old_track_id ||
-              input.fileIdentity !== item.file_identity ||
-              input.audioIdentity !== item.audio_identity ||
-              !input.encryptedJobGrant ||
-              !hex(input.grantEpoch)
-            )
-              throw new Error('conflict');
-            const stage = item.baseline_json === null ? 'queued' : 'references_captured';
-            const updated = db
-              .prepare(
-                "UPDATE organization_items SET stage=?,error_code=NULL,next_owner=NULL,stage_changed_at=?,lease_owner=NULL,lease_expires_at=NULL,encrypted_job_grant=?,grant_epoch=? WHERE id=? AND stage='failed' AND new_track_id IS NULL AND lease_owner IS NULL",
-              )
-              .run(stage, now(), input.encryptedJobGrant, input.grantEpoch, input.itemId);
-            if (Number(updated.changes) !== 1) throw new Error('conflict');
-            event(input.itemId, 'transient_requeued', {
-              stage,
-              reason: 'sqlite_contention',
-            });
-          }
-          return readJob(replayId, input.identityKey)!;
-        }
-        if (
-          !input.id ||
-          !input.itemId ||
-          !hex(input.identityKey) ||
-          !hex(input.operationIdHash) ||
-          !hex(input.requestHash) ||
-          !hex(input.fileIdentity) ||
-          !hex(input.audioIdentity) ||
-          !hex(input.grantEpoch) ||
-          input.policyVersion !== 'id3-managed-v1' ||
-          !Number.isSafeInteger(input.policyRevision) ||
-          input.policyRevision < 1 ||
-          !Array.isArray(input.sourceEvidence) ||
-          Buffer.byteLength(JSON.stringify(input.sourceEvidence)) > 65536
-        )
-          throw new Error('invalid_organization_intent');
-        validateExistingRelativeKey(input.sourceKey);
-        validateRelativeKey(input.targetKey);
+        const prior = accepted(input);
+        if (prior && !prior.requeue) return prior.job;
+        if (!input.encryptedJobGrant || !hex(input.grantEpoch)) throw conflict();
         const timestamp = now();
-        db.prepare(
-          'INSERT INTO organization_jobs(id,identity_key,library_id,operation_id_hash,request_hash,actor_token_id,policy_revision,policy_version,metadata_job_id,metadata_revision,source_evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-        ).run(
-          input.id,
-          input.identityKey,
-          input.libraryId,
-          input.operationIdHash,
-          input.requestHash,
-          input.actorTokenId,
-          input.policyRevision,
-          input.policyVersion,
-          input.metadataJobId,
-          input.metadataRevision,
-          JSON.stringify(input.sourceEvidence),
-          timestamp,
-        );
+        if (prior) {
+          const stored = storedOrganizationIntent(
+            db.prepare(`${organizationIntentRows} WHERE i.id=?`).get(prior.job.item.itemId) as Row,
+          );
+          if (
+            (Object.keys(stored) as (keyof OrganizationIntent)[]).some(
+              (key) => JSON.stringify(stored[key]) !== JSON.stringify(input[key]),
+            )
+          )
+            throw conflict();
+          assertOnlyOrganization(input);
+          const updated = db
+            .prepare(
+              "UPDATE organization_items SET stage=CASE WHEN baseline_json IS NULL THEN 'queued' ELSE 'references_captured' END,error_code=NULL,next_owner=NULL,stage_changed_at=?,lease_owner=NULL,lease_expires_at=NULL,encrypted_job_grant=?,grant_epoch=? WHERE id=? AND stage='failed' AND new_track_id IS NULL AND lease_owner IS NULL RETURNING stage",
+            )
+            .get(timestamp, input.encryptedJobGrant, input.grantEpoch, input.itemId);
+          if (!updated) throw conflict();
+          event(input.itemId, 'transient_requeued', {
+            stage: updated.stage,
+            reason: 'sqlite_contention',
+          });
+          return readJob(input.id, input.identityKey)!;
+        }
+        acceptJob(input, timestamp);
         db.prepare(
           "INSERT INTO organization_items(id,job_id,media_link_id,source_key,target_key,old_track_id,file_identity,audio_identity,stage,encrypted_job_grant,grant_epoch,stage_changed_at) VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?)",
         ).run(
@@ -634,36 +639,15 @@ export function createOrganizationRepository(options: {
         return readJob(input.id, input.identityKey)!;
       });
     },
-    createOrReplayNoOp(input: OrganizationNoOpIntent) {
+    /** Records a song that already is where it belongs. */
+    createOrReplayNoOp(input: OrganizationIntent) {
       return atomic(() => {
-        const replay = db
-          .prepare(
-            'SELECT id,request_hash FROM organization_jobs WHERE identity_key=? AND operation_id_hash=?',
-          )
-          .get(input.identityKey, input.operationIdHash);
-        if (replay) {
-          if (replay.request_hash !== input.requestHash) throw new Error('conflict');
-          return readJob(text(replay.id), input.identityKey)!;
-        }
-        if (
-          !input.id ||
-          !input.itemId ||
-          !hex(input.identityKey) ||
-          !hex(input.operationIdHash) ||
-          !hex(input.requestHash) ||
-          !hex(input.fileIdentity) ||
-          !hex(input.audioIdentity) ||
-          input.policyVersion !== 'id3-managed-v1' ||
-          !Number.isSafeInteger(input.policyRevision) ||
-          input.policyRevision < 1 ||
-          !Array.isArray(input.sourceEvidence) ||
-          Buffer.byteLength(JSON.stringify(input.sourceEvidence)) > 65536 ||
-          input.sourceKey !== input.targetKey ||
-          !input.oldTrackId
-        )
+        const prior = accepted(input);
+        if (prior) return prior.job;
+        if (input.sourceKey !== input.targetKey || !input.oldTrackId)
           throw new Error('invalid_organization_intent');
-        validateExistingRelativeKey(input.sourceKey);
-        validateRelativeKey(input.targetKey);
+        const timestamp = now();
+        acceptJob(input, timestamp);
         const link = db.prepare('SELECT * FROM media_links WHERE id=?').get(input.mediaLinkId) as
           Row | undefined;
         if (
@@ -673,24 +657,7 @@ export function createOrganizationRepository(options: {
           link.gonic_song_id !== input.oldTrackId ||
           link.availability !== 'available'
         )
-          throw new Error('conflict');
-        const timestamp = now();
-        db.prepare(
-          'INSERT INTO organization_jobs(id,identity_key,library_id,operation_id_hash,request_hash,actor_token_id,policy_revision,policy_version,metadata_job_id,metadata_revision,source_evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-        ).run(
-          input.id,
-          input.identityKey,
-          input.libraryId,
-          input.operationIdHash,
-          input.requestHash,
-          input.actorTokenId,
-          input.policyRevision,
-          input.policyVersion,
-          input.metadataJobId,
-          input.metadataRevision,
-          JSON.stringify(input.sourceEvidence),
-          timestamp,
-        );
+          throw conflict();
         db.prepare(
           "INSERT INTO organization_items(id,job_id,media_link_id,source_key,target_key,old_track_id,new_track_id,file_identity,audio_identity,stage,stage_changed_at) VALUES(?,?,?,?,?,?,?,?,?,'succeeded',?)",
         ).run(
@@ -705,21 +672,7 @@ export function createOrganizationRepository(options: {
           input.audioIdentity,
           timestamp,
         );
-        const provenance = db
-          .prepare(
-            "SELECT source_id FROM import_items WHERE media_link_id=? AND stage IN ('registering','ready','duplicate') ORDER BY id LIMIT 1",
-          )
-          .get(input.mediaLinkId);
-        if (provenance)
-          db.prepare(
-            'INSERT INTO organization_source_locations(media_link_id,source_id,managed_key,organization_item_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(media_link_id) DO UPDATE SET source_id=excluded.source_id,managed_key=excluded.managed_key,organization_item_id=excluded.organization_item_id,updated_at=excluded.updated_at',
-          ).run(
-            input.mediaLinkId,
-            text(provenance.source_id),
-            input.targetKey,
-            input.itemId,
-            timestamp,
-          );
+        bindManagedCopy(input.itemId, input.mediaLinkId, input.targetKey);
         event(input.itemId, 'accepted', {
           policyVersion: input.policyVersion,
           metadataRevision: input.metadataRevision,
@@ -743,13 +696,14 @@ export function createOrganizationRepository(options: {
     }) {
       return atomic(() => {
         if (!hex(input.identityKey) || !hex(input.operationIdHash) || !hex(input.requestHash))
-          throw new Error('conflict');
+          throw conflict();
         const row = db
           .prepare(
             `SELECT i.*,j.identity_key,${organizationAbandoned} AS abandoned FROM organization_items i JOIN organization_jobs j ON j.id=i.job_id WHERE i.id=?`,
           )
           .get(input.itemId) as Row | undefined;
-        if (!row || row.identity_key !== input.identityKey) throw new Error('not_found');
+        if (!row || row.identity_key !== input.identityKey)
+          throw new OrganizationRefusal('not_found');
         const prior = db
           .prepare(
             "SELECT payload_json FROM organization_events WHERE item_id=? AND kind='retry_requested' ORDER BY sequence",
@@ -758,7 +712,7 @@ export function createOrganizationRepository(options: {
           .map((event) => JSON.parse(String(event.payload_json)) as Record<string, unknown>)
           .find((payload) => payload.operationIdHash === input.operationIdHash);
         if (prior) {
-          if (prior.requestHash !== input.requestHash) throw new Error('conflict');
+          if (prior.requestHash !== input.requestHash) throw conflict();
           return readJob(text(row.job_id), input.identityKey)!;
         }
         if (row.stage !== 'recovery_required' || row.lease_owner !== null) {
@@ -774,13 +728,13 @@ export function createOrganizationRepository(options: {
             ].includes(String(row.stage))
           )
             return readJob(text(row.job_id), input.identityKey)!;
-          throw new Error('conflict');
+          throw conflict();
         }
         if (
           row.abandoned ||
           !['filesystem', 'gonic', 'references', 'verification'].includes(String(row.next_owner))
         )
-          throw new Error('conflict');
+          throw conflict();
         event(input.itemId, 'retry_requested', {
           operationIdHash: input.operationIdHash,
           requestHash: input.requestHash,
@@ -869,7 +823,7 @@ export function createOrganizationRepository(options: {
       return atomic(() => {
         const row = owned(input);
         const baseline = JSON.stringify(decodeMetadataReferences(input.baseline));
-        if (Buffer.byteLength(baseline) > 1024 * 1024) throw new Error('conflict');
+        if (Buffer.byteLength(baseline) > 1024 * 1024) throw conflict();
         const state =
           row.stage === 'references_captured'
             ? stateOf(row)
@@ -912,7 +866,7 @@ export function createOrganizationRepository(options: {
           ) ||
           value.mode > 4095
         )
-          throw new Error('conflict');
+          throw conflict();
         db.prepare(
           'UPDATE organization_items SET source_device=?,source_inode=?,source_digest=?,source_mode=?,source_uid=?,source_gid=?,target_parent_device=?,target_parent_inode=? WHERE id=?',
         ).run(
@@ -999,7 +953,7 @@ export function createOrganizationRepository(options: {
             )
             .get(input.itemId)
         )
-          throw new Error('conflict');
+          throw conflict();
         const timestamp = now();
         db.prepare(
           "UPDATE organization_items SET stage='succeeded',error_code=NULL,next_owner=NULL,stage_changed_at=?,lease_owner=NULL,lease_expires_at=NULL,encrypted_job_grant=NULL,grant_epoch=NULL WHERE id=?",
@@ -1027,7 +981,7 @@ export function createOrganizationRepository(options: {
     ) {
       return atomic(() => {
         const row = owned(input);
-        if (row.stage !== 'migrating_references') throw new Error('conflict');
+        if (row.stage !== 'migrating_references') throw conflict();
         const baseline = JSON.stringify(input.baseline);
         const desired = JSON.stringify(input.desired);
         const existing = db
@@ -1056,7 +1010,7 @@ export function createOrganizationRepository(options: {
                   )
                   .get(input.itemId),
               );
-            if (!approvedExpansion) throw new Error('conflict');
+            if (!approvedExpansion) throw conflict();
             db.prepare(
               "UPDATE organization_reference_checkpoints SET desired_json=?,status='pending',error_code=NULL,updated_at=? WHERE item_id=? AND kind='star' AND reference_id='star'",
             ).run(desired, now(), input.itemId);
@@ -1087,7 +1041,7 @@ export function createOrganizationRepository(options: {
             "UPDATE organization_reference_checkpoints SET status='completed',error_code=NULL,updated_at=? WHERE item_id=? AND kind=? AND reference_id=? AND status IN ('pending','completed')",
           )
           .run(now(), input.itemId, input.kind, input.referenceId);
-        if (result.changes !== 1) throw new Error('conflict');
+        if (result.changes !== 1) throw conflict();
       });
     },
     referenceCheckpoints(itemId: string) {
@@ -1131,28 +1085,14 @@ export function createOrganizationRepository(options: {
     ) {
       return atomic(() => {
         const row = owned(input);
-        if (row.stage !== 'migrating_references' || !input.errorCode) throw new Error('conflict');
+        if (row.stage !== 'migrating_references' || !input.errorCode) throw conflict();
         const result = db
           .prepare(
             "UPDATE organization_reference_checkpoints SET status='conflict',error_code=?,updated_at=? WHERE item_id=? AND kind=? AND reference_id=? AND status<>'completed'",
           )
           .run(input.errorCode, now(), input.itemId, input.kind, input.referenceId);
-        if (result.changes !== 1) throw new Error('conflict');
+        if (result.changes !== 1) throw conflict();
       });
-    },
-    bindSourceLocation(input: {
-      itemId: string;
-      mediaLinkId: string;
-      sourceId: string;
-      managedKey: string;
-    }) {
-      validateRelativeKey(input.managedKey);
-      const item = rowFor(input.itemId);
-      if (!item || item.media_link_id !== input.mediaLinkId || item.target_key !== input.managedKey)
-        throw new Error('conflict');
-      db.prepare(
-        'INSERT INTO organization_source_locations(media_link_id,source_id,managed_key,organization_item_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(media_link_id) DO UPDATE SET source_id=excluded.source_id,managed_key=excluded.managed_key,organization_item_id=excluded.organization_item_id,updated_at=excluded.updated_at',
-      ).run(input.mediaLinkId, input.sourceId, input.managedKey, input.itemId, now());
     },
     sourceLocation(sourceId: string) {
       const row = db
@@ -1186,14 +1126,14 @@ export function createOrganizationRepository(options: {
           new Set(input.referenceSnapshotDigests).size !== input.referenceSnapshotDigests.length ||
           !input.referenceSnapshotDigests.every(hex)
         )
-          throw new Error('conflict');
+          throw conflict();
         const item = rowFor(input.itemId);
         if (!item || !['scanning', 'recovery_required'].includes(text(item.stage)))
-          throw new Error('conflict');
+          throw conflict();
         const job = db
           .prepare('SELECT library_id FROM organization_jobs WHERE id=?')
           .get(text(item.job_id)) as Row | undefined;
-        if (!job) throw new Error('conflict');
+        if (!job) throw conflict();
         const aliases = db
           .prepare(
             'SELECT * FROM media_links WHERE library_id=? AND id<>? AND relative_file_key=? AND gonic_song_id=?',
@@ -1204,8 +1144,7 @@ export function createOrganizationRepository(options: {
             text(item.target_key),
             input.displacedTrackId,
           ) as Row[];
-        if (aliases.length !== 1 || aliases[0]!.availability !== 'available')
-          throw new Error('conflict');
+        if (aliases.length !== 1 || aliases[0]!.availability !== 'available') throw conflict();
         const aliasId = text(aliases[0]!.id);
         const referenceSnapshotDigests = JSON.stringify(input.referenceSnapshotDigests);
         const replay = db
@@ -1223,7 +1162,7 @@ export function createOrganizationRepository(options: {
             replay.backup_receipt_digest !== input.backupReceiptDigest ||
             replay.reference_snapshot_digests_json !== referenceSnapshotDigests
           )
-            throw new Error('conflict');
+            throw conflict();
           return { displacedMediaLinkId: aliasId };
         }
         db.prepare(
@@ -1251,7 +1190,7 @@ export function createOrganizationRepository(options: {
       return atomic(() => {
         const row = owned(input);
         if (row.stage !== 'scanning' || !input.newTrackId || !hex(input.targetFileIdentity))
-          throw new Error('conflict');
+          throw conflict();
         const job = db
           .prepare('SELECT library_id FROM organization_jobs WHERE id=?')
           .get(text(row.job_id))!;
@@ -1275,11 +1214,11 @@ export function createOrganizationRepository(options: {
             (link.relative_file_key === targetKey && link.gonic_song_id === input.newTrackId)
           )
         )
-          throw new Error('conflict');
+          throw conflict();
         const curation = db
           .prepare('SELECT * FROM curation_tracks WHERE media_link_id=?')
           .all(mediaLinkId) as Row[];
-        if (curation.length > 1) throw new Error('conflict');
+        if (curation.length > 1) throw conflict();
         let trackRef = curation.length ? text(curation[0]!.id) : null;
         let adoptedTrackRef: string | null = null;
         let replacedTrackRef: string | null = null;
@@ -1389,7 +1328,7 @@ export function createOrganizationRepository(options: {
               candidate!.audio_identity !== row.audio_identity ||
               aliasOwned);
           if (currentInvalid || invalidApprovedReplacement || invalidAutomaticAdoption)
-            throw new Error('conflict');
+            throw conflict();
           links.retire({ id: aliasId, retiredKey, at: now() });
           if (replacementApproved) replacedTrackRef = text(candidate!.id);
           else adoptedTrackRef = text(candidate!.id);
@@ -1426,7 +1365,7 @@ export function createOrganizationRepository(options: {
                 'SELECT 1 FROM curation_tracks WHERE library_id=? AND track_id=? AND id<>? LIMIT 1',
               )
               .get(libraryId, retiredTrackId, replacedTrackRef);
-            if (retiredConflict) throw new Error('conflict');
+            if (retiredConflict) throw conflict();
             links.detachTrack(replacedTrackRef, retiredTrackId);
           } else links.detachTrack(replacedTrackRef);
           db.prepare(
@@ -1441,12 +1380,12 @@ export function createOrganizationRepository(options: {
           trackRef = adoptedTrackRef;
           event(input.itemId, 'target_alias_adopted', {});
         } else if (trackRef) {
-          const conflict = db
+          const taken = db
             .prepare(
               'SELECT 1 FROM curation_tracks WHERE library_id=? AND track_id=? AND id<>? LIMIT 1',
             )
             .get(libraryId, input.newTrackId, trackRef);
-          if (conflict) throw new Error('conflict');
+          if (taken) throw conflict();
           db.prepare(
             "UPDATE curation_tracks SET track_id=?,file_identity=?,binding_revision=?,format='mp3',tombstoned=0 WHERE id=?",
           ).run(input.newTrackId, input.targetFileIdentity, integer(rebound.revision), trackRef);
@@ -1483,16 +1422,8 @@ export function createOrganizationRepository(options: {
           link.gonic_song_id !== input.newTrackId ||
           link.availability !== 'available'
         )
-          throw new Error('conflict');
-        const provenance = db
-          .prepare(
-            "SELECT source_id FROM import_items WHERE media_link_id=? AND stage IN ('registering','ready','duplicate') ORDER BY id LIMIT 1",
-          )
-          .get(mediaLinkId);
-        if (provenance)
-          db.prepare(
-            'INSERT INTO organization_source_locations(media_link_id,source_id,managed_key,organization_item_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(media_link_id) DO UPDATE SET source_id=excluded.source_id,managed_key=excluded.managed_key,organization_item_id=excluded.organization_item_id,updated_at=excluded.updated_at',
-          ).run(mediaLinkId, text(provenance.source_id), targetKey, input.itemId, now());
+          throw conflict();
+        bindManagedCopy(input.itemId, mediaLinkId, targetKey);
         db.prepare(
           "UPDATE organization_items SET stage='rebound',new_track_id=?,error_code=NULL,next_owner=NULL,stage_changed_at=?,lease_owner=NULL,lease_expires_at=NULL WHERE id=?",
         ).run(input.newTrackId, now(), input.itemId);
@@ -1525,7 +1456,7 @@ export function createOrganizationRepository(options: {
               ? !['references', 'verification'].includes(String(row.next_owner))
               : row.next_owner !== 'filesystem')
         )
-          throw new Error('conflict');
+          throw conflict();
         db.prepare(
           'UPDATE organization_items SET stage=$stage,error_code=NULL,next_owner=NULL,stage_changed_at=$changed_at,lease_owner=$lease_owner,lease_expires_at=$lease_expires_at WHERE id=$id',
         ).run({

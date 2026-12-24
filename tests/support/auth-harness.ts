@@ -77,6 +77,7 @@ export async function createTestContext(overrides: Partial<AuthOptions> = {}) {
     randomError: 0,
     redirect: '',
     stall: false,
+    closedStalledRequests: 0,
     scanError: 0,
     registration: undefined as RegistrationFixture | undefined,
     libraryError: 0,
@@ -161,7 +162,10 @@ export async function createTestContext(overrides: Partial<AuthOptions> = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     requests.push(url);
-    if (state.stall) return;
+    if (state.stall) {
+      res.once('close', () => (state.closedStalledRequests += 1));
+      return;
+    }
     if (state.redirect) {
       res.writeHead(302, { location: state.redirect });
       res.end();

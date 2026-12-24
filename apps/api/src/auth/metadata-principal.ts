@@ -1,58 +1,75 @@
-import type { FastifyRequest } from 'fastify';
-import type { AccessTokenScope } from '@musiclatte/contracts';
+import type { AccessTokenScope, AuthScheme } from '@musiclatte/contracts';
 import { createAccessTokenService } from './access-token-service.js';
-import { requiredCredentials } from './guards.js';
 import { ApiError, upstreamError, type SessionService } from './session-service.js';
 
-/** Explicit metadata consumers call this adapter; ordinary session APIs never accept PATs. */
+type VerifiedToken = Awaited<ReturnType<ReturnType<typeof createAccessTokenService>['verify']>>;
+export interface SessionPrincipal extends Awaited<ReturnType<SessionService['verify']>> {
+  kind: 'session';
+  /** Asks Gonic for the same account again. */
+  revalidate(signal?: AbortSignal): Promise<SessionPrincipal>;
+}
+export interface AccessTokenPrincipal extends VerifiedToken {
+  kind: 'access_token';
+  actorIdentityKey: string;
+  checkCurrent(): ReturnType<ReturnType<typeof createAccessTokenService>['find']>;
+  revalidate(signal?: AbortSignal): Promise<AccessTokenPrincipal>;
+}
+
+/** The metadata routes accept a token as well as a session; ordinary session APIs never do. */
 export async function verifyMetadataPrincipal(
-  request: FastifyRequest,
   service: SessionService,
+  auth: { token: string; scheme: AuthScheme },
   scopes: readonly AccessTokenScope[] = ['metadata:read'],
-) {
-  const auth = requiredCredentials(request, service);
-  if (new URL(request.url, service.options.origin).searchParams.has('token'))
-    throw new ApiError(400, 'invalid_request');
-  if (!auth.token.startsWith('mlpat_')) {
-    const verified = await service.verify(auth.token, auth.scheme);
-    return {
-      kind: 'session' as const,
-      ...verified,
-      revalidate: () => service.verify(auth.token, auth.scheme),
-    };
-  }
-  if (auth.scheme !== 'bearer' || !service.options.automation) throw new ApiError(403, 'forbidden');
-  return verifyAccessTokenPrincipal(service, auth.token, scopes);
+  signal?: AbortSignal,
+): Promise<MetadataPrincipal> {
+  if (auth.token.startsWith('mlpat_'))
+    return verifyAccessTokenPrincipal(service, auth.token, scopes, signal);
+  const verify = async (signal?: AbortSignal): Promise<SessionPrincipal> => ({
+    kind: 'session',
+    ...(await service.verify(auth.token, auth.scheme, signal ? { signal } : {})),
+    revalidate: verify,
+  });
+  return verify(signal);
+}
+/** Refuses a credential that this server never issued or no longer knows, without asking Gonic. */
+export function findCredential(
+  service: SessionService,
+  auth: { token: string; scheme: AuthScheme },
+): void {
+  if (!auth.token.startsWith('mlpat_')) service.find(auth.token, auth.scheme);
+  else if (!service.options.automation) throw new ApiError(403, 'forbidden');
+  else createAccessTokenService(service, service.options.automation).find(auth.token);
 }
 export async function verifyAccessTokenPrincipal(
   service: SessionService,
   token: string,
   scopes: readonly AccessTokenScope[] = ['metadata:read'],
-) {
+  signal?: AbortSignal,
+): Promise<AccessTokenPrincipal> {
   if (!service.options.automation) throw new ApiError(403, 'forbidden');
   const tokens = createAccessTokenService(service, service.options.automation);
-  const verified = await tokens.verify(token, scopes);
-  return {
-    kind: 'access_token' as const,
-    ...verified,
-    actorIdentityKey: Buffer.from(
-      service.sign(
-        'metadata-identity',
-        JSON.stringify([verified.instanceId, verified.identity.username]),
-      ),
-      'base64url',
-    ).toString('hex'),
-    checkCurrent: () => tokens.find(token),
-    revalidate: () => tokens.verify(token, scopes),
+  const verify = async (signal?: AbortSignal): Promise<AccessTokenPrincipal> => {
+    const verified = await tokens.verify(token, scopes, signal ? { signal } : {});
+    return {
+      kind: 'access_token',
+      ...verified,
+      actorIdentityKey: Buffer.from(
+        service.sign(
+          'metadata-identity',
+          JSON.stringify([verified.instanceId, verified.identity.username]),
+        ),
+        'base64url',
+      ).toString('hex'),
+      checkCurrent: () => tokens.find(token),
+      revalidate: verify,
+    };
   };
+  return verify(signal);
 }
-export type MetadataPrincipal = Awaited<ReturnType<typeof verifyMetadataPrincipal>>;
+export type MetadataPrincipal = SessionPrincipal | AccessTokenPrincipal;
 export type VerifiedMetadataActor =
-  | Awaited<ReturnType<SessionService['verify']>>
-  | Extract<MetadataPrincipal, { kind: 'access_token' }>;
-export function isTokenPrincipal(
-  v: VerifiedMetadataActor,
-): v is Extract<MetadataPrincipal, { kind: 'access_token' }> {
+  Awaited<ReturnType<SessionService['verify']>> | AccessTokenPrincipal;
+export function isTokenPrincipal(v: VerifiedMetadataActor): v is AccessTokenPrincipal {
   return 'kind' in v && v.kind === 'access_token';
 }
 export function metadataContext(v: VerifiedMetadataActor) {

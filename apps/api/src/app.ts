@@ -110,9 +110,7 @@ export function createApp(options?: AuthOptions) {
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     if (
-      ['/api/v1/session', '/api/v1/capabilities', '/api/v1/scan'].includes(
-        request.url.split('?')[0]!,
-      ) &&
+      ['/api/v1/session', '/api/v1/capabilities'].includes(request.url.split('?')[0]!) &&
       request.url.includes('?')
     )
       throw new ApiError(400, 'invalid_request');

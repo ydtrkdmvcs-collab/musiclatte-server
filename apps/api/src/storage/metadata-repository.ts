@@ -566,17 +566,17 @@ export function createMetadataRepository({
       });
     },
     /**
-     * Puts back an edit that has not touched its file, to be tried again after the delay. Answers
-     * false, and changes nothing, when the edit was accepted longer than `maxAgeMs` ago.
+     * Puts back an edit that has not touched its file, to be tried again after the delay. A backup
+     * that it already made stays, because the next attempt uses it. Answers false, and changes
+     * nothing, when the edit was accepted longer than `maxAgeMs` ago.
      */
     requeue(claim: MetadataClaim, delayMs: number, maxAgeMs = Infinity): boolean {
       return database.transaction(() => {
         const row = owned(claim);
         if (
-          row.stage !== 'preparing' ||
+          !['preparing', 'backed_up'].includes(text(row.stage)) ||
           !Number.isSafeInteger(delayMs) ||
-          delayMs < 1 ||
-          db.prepare('SELECT 1 FROM metadata_backups WHERE item_id=?').get(claim.itemId)
+          delayMs < 1
         )
           throw new Error('conflict');
         const at = now();

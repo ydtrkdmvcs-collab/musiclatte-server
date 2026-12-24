@@ -28,6 +28,8 @@ export interface AuthOptions {
     >;
     scrobble: boolean;
     clock(): number;
+    /** The current ID of a song that was moved away from this one. */
+    successorOf(songId: string): string | null;
   };
   mixes?: ReturnType<typeof import('../storage/mix-repository.js').createMixRepository>;
   automation?: import('../automation/config.js').AutomationOptions;
@@ -193,7 +195,11 @@ export function createSessionService(input: AuthOptions) {
     } finally {
       if (abort) signal?.removeEventListener('abort', abort);
       check.subscribers -= 1;
-      if (!check.settled && check.subscribers === 0) check.controller.abort();
+      if (!check.settled && check.subscribers === 0) {
+        // A request that arrives while this check is being cancelled starts its own.
+        if (identityChecks.get(raw) === check) identityChecks.delete(raw);
+        check.controller.abort();
+      }
     }
   }
   function rejectUpstream(error: unknown, raw?: string): never {

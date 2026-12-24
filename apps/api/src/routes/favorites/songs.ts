@@ -18,6 +18,7 @@ export function registerFavoriteSongRoutes(app: FastifyInstance, service: Sessio
   app.get<{ Reply: FavoriteSongsResponse }>(
     '/api/v1/favorites/songs',
     {
+      attachValidation: true,
       schema: {
         querystring: favoriteRequestSchemas.empty,
         response: { 200: favoriteResponseSchemas.list },
@@ -32,6 +33,7 @@ export function registerFavoriteSongRoutes(app: FastifyInstance, service: Sessio
   app.put<{ Params: { id: string }; Body: FavoriteSongSetRequest; Reply: FavoriteSongResponse }>(
     '/api/v1/favorites/songs/:id',
     {
+      attachValidation: true,
       schema: {
         params: favoriteIdSchema,
         querystring: favoriteRequestSchemas.empty,

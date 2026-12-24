@@ -707,7 +707,7 @@ describe('metadata organization PAT API', () => {
           payload,
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(400);
     expect(
       (
         await s.app.inject({
@@ -1797,6 +1797,41 @@ describe('metadata organization PAT API', () => {
         .prepare("SELECT count(*) AS count FROM organization_events WHERE kind='retry_requested'")
         .get()!.count,
     ).toBe(1);
+  });
+
+  /** One file can only be moved once at a time, and a refusal must not look like a server fault. */
+  it('should answer 409 for a second organization of a song and for a retry that is not due', async () => {
+    const s = await setup();
+    const body = {
+      trackId: s.trackId,
+      expectedRevision: s.revision,
+      destinationPolicy: 'id3-managed-v1',
+      operationId: 'organization_operation_0001',
+      metadataJobId: 'completed-metadata',
+      sourceEvidence: [
+        { url: 'https://example.invalid/official', kind: 'official_artist', fields: ['title'] },
+      ],
+    };
+    const post = (path: string, payload: object) =>
+      s.app.inject({
+        method: 'POST',
+        url: `/api/v1/metadata-organization-jobs${path}`,
+        headers: s.headers,
+        payload,
+      });
+    const { job } = (await post('', body)).json();
+    const retry = await post(`/${job.id}/retries`, { operationId: 'organization_retry_00001' });
+    expect(retry.json().error).toMatchObject({ code: 'conflict', retryable: false });
+    expect(retry.statusCode).toBe(409);
+
+    const again = { ...body, operationId: 'organization_operation_0002' };
+    expect((await post('', again)).statusCode).toBe(409);
+    const { connection } = s.c.storage.db;
+    expect(connection.prepare('SELECT count(*) AS n FROM organization_items').get()!.n).toBe(1);
+    connection
+      .prepare("UPDATE organization_items SET stage='failed',error_code='source_changed'")
+      .run();
+    expect((await post('', again)).statusCode).toBe(202);
   });
 
   it('records one scoped target-replacement approval without exposing evidence paths', async () => {

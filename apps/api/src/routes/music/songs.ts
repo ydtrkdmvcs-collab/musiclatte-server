@@ -7,6 +7,7 @@ export function registerSongRoute(app: FastifyInstance, service: SessionService)
   app.get<{ Params: { id: string } }>(
     '/api/v1/music/songs/:id',
     {
+      attachValidation: true,
       schema: {
         params: musicIdSchema,
         querystring: musicQuerySchemas.empty,

@@ -6,6 +6,7 @@ export function registerFoldersRoutes(app: FastifyInstance, service: SessionServ
   app.get<{ Querystring: { musicFolderId?: string } }>(
     '/api/v1/music/folders',
     {
+      attachValidation: true,
       schema: {
         querystring: musicQuerySchemas.folders,
         response: { 200: musicResponseSchemas.folders },
@@ -24,6 +25,7 @@ export function registerFoldersRoutes(app: FastifyInstance, service: SessionServ
   app.get<{ Params: { id: string } }>(
     '/api/v1/music/folders/:id',
     {
+      attachValidation: true,
       schema: {
         params: musicIdSchema,
         querystring: musicQuerySchemas.empty,

@@ -148,6 +148,7 @@ def snapshot(fd, request):
         values[field] = entries if field in ("artist", "albumArtist", "genre") else (entries[0] if entries else None)
     years = tags.getall("TYER" if major == 3 else "TDRC")
     values["year"] = str(years[0].text[0]) if years and years[0].text else None
+    originals = tags.getall("TORY" if major == 3 else "TDOR")
     covers = [{"frameId": hashlib.sha256(frame.HashKey.encode()).hexdigest(), "description": frame.desc,
                "pictureType": int(frame.type), "mimeType": frame.mime,
                "digest": hashlib.sha256(frame.data).hexdigest()} for frame in tags.getall("APIC")]
@@ -155,7 +156,9 @@ def snapshot(fd, request):
               for frame in tags.getall("USLT")]
     result = {"id3Version": major, "editable": major in (0, 3, 4),
               "reason": None if major in (0, 3, 4) else "unsupported_tag_layout",
-              "values": values, "coverFrames": sorted(covers, key=lambda frame: frame["description"]),
+              "values": values,
+              "originalDate": str(originals[0].text[0]) if originals and originals[0].text else None,
+              "coverFrames": sorted(covers, key=lambda frame: frame["description"]),
               "lyricsFrames": sorted(lyrics, key=lambda frame: (frame["selector"]["language"], frame["selector"]["description"])),
               "fullDigest": full_digest, "audio": audio_probe(fd, request)}
     if fingerprint(before) != fingerprint(os.fstat(fd)):

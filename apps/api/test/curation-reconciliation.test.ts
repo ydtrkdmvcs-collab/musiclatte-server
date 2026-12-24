@@ -38,6 +38,7 @@ it('should project every metadata field into curation state', () => {
       year: '2026',
       genre: [' Electronic ', ''],
     },
+    originalDate: null,
     coverFrames: [],
     lyricsFrames: [],
     fullDigest: 'full',

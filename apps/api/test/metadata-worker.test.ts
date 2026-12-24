@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -75,6 +76,25 @@ describe('durable metadata file transaction', () => {
     );
     expect(saved.digest).not.toBe(s.input.expectedDigest);
     expect(existsSync(join(s.musicRoot, 'Legacy Artist ', 'source.mp3'))).toBe(true);
+  });
+
+  /** The candidate then equals the file, which must not be mistaken for a finished replacement. */
+  it('runs an edit again that was stopped before the replacement and changes no byte', async () => {
+    const s = await fixture();
+    const first = await s.store.execute(s.input, { onEvent: async () => {} });
+    const same = { ...s.input, itemId: 'same-values', expectedDigest: first.digest };
+    const backups: unknown[] = [];
+    const attempt = (stop: boolean) =>
+      s.store.execute(same, {
+        onEvent: async (event) => {
+          if (event.stage === 'backup_verified') backups.push(event.backup);
+          if (stop && event.stage === 'candidate_verified') throw new Error('stopped');
+        },
+      });
+    await expect(attempt(true)).rejects.toThrow('stopped');
+    await expect(attempt(false)).resolves.toMatchObject({ digest: first.digest });
+    expect(backups[1]).toEqual(backups[0]);
+    expect(readdirSync(s.musicRoot).join()).not.toContain('metadata-pending');
   });
 
   it('should reconstruct a receipt after death immediately after rename, before directory fsync', async () => {

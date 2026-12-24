@@ -20,6 +20,7 @@ export function registerPlaylistReadRoutes(app: FastifyInstance, service: Sessio
   app.get<{ Params: { id: string }; Reply: PlaylistArtworkResponse }>(
     '/api/v1/playlists/:id/artwork',
     {
+      attachValidation: true,
       schema: {
         params: playlistIdSchema,
         querystring: playlistQuerySchemas.empty,
@@ -42,6 +43,7 @@ export function registerPlaylistReadRoutes(app: FastifyInstance, service: Sessio
   app.get<{ Reply: PlaylistsResponse }>(
     '/api/v1/playlists',
     {
+      attachValidation: true,
       schema: {
         querystring: playlistQuerySchemas.empty,
         response: { 200: playlistResponseSchemas.list },
@@ -63,6 +65,7 @@ export function registerPlaylistReadRoutes(app: FastifyInstance, service: Sessio
   app.get<{ Params: { id: string }; Reply: PlaylistDetailResponse }>(
     '/api/v1/playlists/:id',
     {
+      attachValidation: true,
       schema: {
         params: playlistIdSchema,
         querystring: playlistQuerySchemas.empty,

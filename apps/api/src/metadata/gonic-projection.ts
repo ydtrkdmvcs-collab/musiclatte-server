@@ -21,11 +21,10 @@ const sameFolder = (left: string, right: string) =>
  * gonic trims values. It shows one of several artists and genres, `Unknown Artist` or `Unknown
  * Album` for a missing tag, and the file name for a missing title. The album title belongs to the
  * folder and comes from its first track, so `same_folder` also accepts the title of a neighbour
- * whose name leads to the same folder. An original release date in the file wins over the year;
- * the snapshot does not carry it, so a year that differs is not proof that gonic is behind.
+ * whose name leads to the same folder. An original release date in the file wins over the year.
  */
 export function checkGonicProjection(
-  { values }: Pick<MetadataTagSnapshot, 'values'>,
+  { values, originalDate }: Pick<MetadataTagSnapshot, 'values' | 'originalDate'>,
   song: Pick<MusicEntry, 'title' | 'artist' | 'album' | 'track' | 'year' | 'genre'>,
   options: {
     fields: readonly GonicField[];
@@ -48,7 +47,7 @@ export function checkGonicProjection(
       return shown === album || (options.album === 'same_folder' && sameFolder(shown, album));
     },
     trackNumber: () => (song.track ?? 0) === leadingNumber(values.trackNumber),
-    year: () => (song.year ?? 0) === leadingNumber(values.year),
+    year: () => (song.year ?? 0) === (leadingNumber(originalDate) || leadingNumber(values.year)),
     genre() {
       const shown = plain(song.genre);
       const genres = plainList(values.genre);

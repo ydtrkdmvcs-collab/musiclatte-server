@@ -17,8 +17,9 @@ export function createAccessTokenService(service: SessionService, options: Autom
   async function allowedLibraries(
     username: string,
     upstream: ReturnType<typeof createSubsonicClient>,
+    request: { signal?: AbortSignal } = {},
   ): Promise<string[]> {
-    const folders = await upstream.folders();
+    const folders = await upstream.folders(request);
     return options.policy.libraries
       .filter(
         (library) =>
@@ -91,7 +92,11 @@ export function createAccessTokenService(service: SessionService, options: Autom
       });
       return { schemaVersion: 1 as const, ...result };
     },
-    async verify(token: string, requiredScopes: readonly AccessTokenScope[] = ['metadata:read']) {
+    async verify(
+      token: string,
+      requiredScopes: readonly AccessTokenScope[] = ['metadata:read'],
+      request: { signal?: AbortSignal } = {},
+    ) {
       const stored = find(token);
       const upstream = createSubsonicClient({
         upstream: service.options.upstream,
@@ -99,9 +104,9 @@ export function createAccessTokenService(service: SessionService, options: Autom
         proof: stored.proof,
       });
       try {
-        const identity = await upstream.currentUser();
+        const identity = await upstream.currentUser(request);
         if (identity.username !== stored.ownerUsername) throw new ApiError(401, 'unauthenticated');
-        const allowed = await allowedLibraries(identity.username, upstream);
+        const allowed = await allowedLibraries(identity.username, upstream, request);
         const current = find(token);
         if (requiredScopes.some((scope) => !current.accessToken.scopes.includes(scope)))
           throw new ApiError(403, 'forbidden');

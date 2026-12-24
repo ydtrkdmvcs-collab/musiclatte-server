@@ -70,12 +70,8 @@ export function createCurationClaimService(service: SessionService) {
     }
   }
   async function current(principal: MetadataPrincipal, scope: CurationScope) {
-    const fresh =
-      principal.kind === 'access_token'
-        ? { ...principal, ...(await principal.revalidate()) }
-        : { ...principal, ...(await principal.revalidate()) };
-    if (JSON.stringify(await q.scope(fresh)) !== JSON.stringify(scope))
-      throw new ApiError(403, 'forbidden');
+    const fresh = await q.scope(await principal.revalidate());
+    if (JSON.stringify(fresh) !== JSON.stringify(scope)) throw new ApiError(403, 'forbidden');
     checkMetadataPrincipal(service, principal);
   }
   function owner(scope: CurationScope, id: string) {

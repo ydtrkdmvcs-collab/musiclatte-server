@@ -22,9 +22,13 @@ const song = {
   genre: 'Rock',
 };
 const fields = ['title', 'artist', 'album', 'trackNumber', 'year', 'genre'] as const;
-const check = (tags: Partial<typeof values>, shown: Partial<typeof song>, exactAlbum = true) =>
+const check = (
+  tags: Partial<typeof values> & { originalDate?: string },
+  shown: Partial<typeof song>,
+  exactAlbum = true,
+) =>
   checkGonicProjection(
-    { values: { ...values, ...tags } },
+    { values: { ...values, ...tags }, originalDate: tags.originalDate ?? null },
     { ...song, ...shown },
     { fields, filename: '01 - Title.mp3', ...(exactAlbum ? {} : { album: 'same_folder' }) },
   ).mismatched;
@@ -48,6 +52,13 @@ describe('gonic projection', () => {
   it('reads a track number like gonic does', () => {
     expect(check({ trackNumber: 'A1' }, { track: 0 })).toEqual([]);
     expect(check({ trackNumber: '007' }, { track: 7 })).toEqual([]);
+  });
+  it('expects the year of the original release when the file names one', () => {
+    expect(check({ originalDate: '1999-04-02' }, { year: 1999 })).toEqual([]);
+    expect(check({ originalDate: '1999-04-02' }, {})).toEqual(['year']);
+    expect(check({ originalDate: '1999', year: null }, { year: 1999 })).toEqual([]);
+    for (const originalDate of ['', 'unknown', '0000'])
+      expect(check({ originalDate }, {})).toEqual([]);
   });
   it('accepts another album title only for a move into the same folder', () => {
     expect(check({ album: 'AC/DC: Live' }, { album: 'ac - dc - live' })).toEqual(['album']);

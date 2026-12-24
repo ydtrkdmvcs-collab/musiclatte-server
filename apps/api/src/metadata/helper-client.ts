@@ -26,6 +26,8 @@ export interface MetadataTagSnapshot {
     year: string | null;
     genre: string[];
   };
+  /** When the recording first came out. gonic shows its year; no edit changes it. */
+  originalDate: string | null;
   coverFrames: {
     frameId: string;
     description: string;
@@ -64,7 +66,8 @@ function decodeSnapshot(value: unknown): MetadataTagSnapshot {
   if (
     !v ||
     typeof v !== 'object' ||
-    Object.keys(v).length !== 8 ||
+    Object.keys(v).length !== 9 ||
+    !(v.originalDate === null || typeof v.originalDate === 'string') ||
     !Number.isInteger(v.id3Version) ||
     typeof v.editable !== 'boolean' ||
     !(v.reason === null || v.reason === 'unsupported_tag_layout') ||
