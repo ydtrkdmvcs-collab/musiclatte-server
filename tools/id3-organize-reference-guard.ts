@@ -1,15 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-  closeSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+  createId3PrivateState,
+  id3Fingerprint,
+  id3StateBinding,
+} from './id3-organize-private-state.js';
 
 interface ReferencePlaylist {
   id: string;
@@ -42,44 +36,6 @@ const exact = (value: Record<string, unknown>, keys: readonly string[]) =>
 const value = (input: unknown, max = 4096): input is string =>
   typeof input === 'string' && input.length > 0 && input.length <= max && /\S/.test(input);
 const nullable = (input: unknown): input is string | null => input === null || value(input);
-const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
-
-function validateParent(path: string) {
-  if (!isAbsolute(path)) fail('reference_private');
-  try {
-    const stat = lstatSync(dirname(path));
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isDirectory() ||
-      (stat.mode & 0o777) !== 0o700 ||
-      stat.uid !== process.getuid?.()
-    )
-      fail('reference_private');
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    fail('reference_private');
-  }
-}
-
-function validateFile(path: string) {
-  validateParent(path);
-  try {
-    const stat = lstatSync(path);
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      stat.nlink !== 1 ||
-      (stat.mode & 0o777) !== 0o600 ||
-      stat.uid !== process.getuid?.() ||
-      stat.size < 2 ||
-      stat.size > 4 * 1024 * 1024
-    )
-      fail('reference_private');
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    fail('reference_private');
-  }
-}
 
 export function decodeId3ReferenceSnapshot(input: unknown): Id3ReferenceSnapshot {
   if (
@@ -139,54 +95,17 @@ export function decodeId3ReferenceSnapshot(input: unknown): Id3ReferenceSnapshot
   return { ...(input as unknown as Id3ReferenceSnapshot), playlists };
 }
 
-function syncDirectory(path: string) {
-  const descriptor = openSync(dirname(path), 'r');
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-}
-
-function atomicWrite(path: string, snapshot: Id3ReferenceSnapshot) {
-  const temporary = path + '.tmp';
-  let created = false;
-  try {
-    try {
-      const stale = lstatSync(temporary);
-      if (
-        stale.isSymbolicLink() ||
-        !stale.isFile() ||
-        stale.nlink !== 1 ||
-        (stale.mode & 0o777) !== 0o600
-      )
-        fail('reference_private');
-      unlinkSync(temporary);
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') fail('reference_private');
-    }
-    const descriptor = openSync(temporary, 'wx', 0o600);
-    created = true;
-    try {
-      writeFileSync(descriptor, JSON.stringify(snapshot) + '\n');
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
-    renameSync(temporary, path);
-    created = false;
-    syncDirectory(path);
-  } finally {
-    if (created) {
-      try {
-        unlinkSync(temporary);
-      } catch {
-        // The previous valid state remains authoritative.
-      }
-    }
-  }
-}
+const store = createId3PrivateState({
+  codes: {
+    private: 'reference_private',
+    invalid: 'reference_invalid',
+    exists: 'reference_exists',
+    locked: 'reference_locked',
+    capacity: 'reference_capacity',
+    binding: 'reference_context',
+  },
+  decode: decodeId3ReferenceSnapshot,
+});
 
 export function createId3ReferenceSnapshot(input: {
   path: string;
@@ -198,11 +117,9 @@ export function createId3ReferenceSnapshot(input: {
     Pick<ReferencePlaylist, 'id' | 'name' | 'owner' | 'songIds'> & { revision?: string }
   >;
 }) {
-  validateParent(input.path);
-  const snapshot: Id3ReferenceSnapshot = {
+  return store.create(input.path, () => ({
     schemaVersion: 1,
-    apiFingerprint: digest(['api', input.api]),
-    credentialFingerprint: digest(['credential', input.token]),
+    ...id3StateBinding(input.api, input.token),
     trackId: input.trackId,
     starred: input.starred,
     favoriteRestoredTo: null,
@@ -210,48 +127,17 @@ export function createId3ReferenceSnapshot(input: {
       ...playlist,
       revision:
         playlist.revision ||
-        digest(['playlist', playlist.id, playlist.name, playlist.owner, playlist.songIds]),
+        id3Fingerprint(['playlist', playlist.id, playlist.name, playlist.owner, playlist.songIds]),
       songIds: [...playlist.songIds],
       appendOperationId: randomUUID(),
       reorderOperationId: randomUUID(),
       restoredTo: null,
     })),
-  };
-  decodeId3ReferenceSnapshot(snapshot);
-  try {
-    const descriptor = openSync(input.path, 'wx', 0o600);
-    try {
-      writeFileSync(descriptor, JSON.stringify(snapshot) + '\n');
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
-    syncDirectory(input.path);
-  } catch {
-    fail('reference_exists');
-  }
-  return snapshot;
+  }));
 }
 
-export function readId3ReferenceSnapshot(path: string) {
-  validateFile(path);
-  try {
-    return decodeId3ReferenceSnapshot(JSON.parse(readFileSync(path, 'utf8')));
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    return fail('reference_invalid');
-  }
-}
-
-export function verifyId3ReferenceContext(path: string, api: string, token: string) {
-  const snapshot = readId3ReferenceSnapshot(path);
-  if (
-    snapshot.apiFingerprint !== digest(['api', api]) ||
-    snapshot.credentialFingerprint !== digest(['credential', token])
-  )
-    fail('reference_context');
-  return snapshot;
-}
+export const readId3ReferenceSnapshot = store.read;
+export const verifyId3ReferenceContext = store.readFor;
 
 export function checkpointId3ReferenceRestore(
   path: string,
@@ -259,15 +145,13 @@ export function checkpointId3ReferenceRestore(
     | { kind: 'favorite'; newTrackId: string }
     | { kind: 'playlist'; playlistId: string; newTrackId: string },
 ) {
-  const snapshot = readId3ReferenceSnapshot(path);
-  if (!value(checkpoint.newTrackId, 2048)) fail('reference_invalid');
-  if (checkpoint.kind === 'favorite') snapshot.favoriteRestoredTo = checkpoint.newTrackId;
-  else {
-    const playlist = snapshot.playlists.find(({ id }) => id === checkpoint.playlistId);
-    if (!playlist) fail('reference_invalid');
-    playlist!.restoredTo = checkpoint.newTrackId;
-  }
-  decodeId3ReferenceSnapshot(snapshot);
-  atomicWrite(path, snapshot);
-  return snapshot;
+  return store.update(path, (snapshot) => {
+    if (!value(checkpoint.newTrackId, 2048)) fail('reference_invalid');
+    if (checkpoint.kind === 'favorite') snapshot.favoriteRestoredTo = checkpoint.newTrackId;
+    else {
+      const playlist = snapshot.playlists.find(({ id }) => id === checkpoint.playlistId);
+      if (!playlist) return fail('reference_invalid');
+      playlist.restoredTo = checkpoint.newTrackId;
+    }
+  });
 }

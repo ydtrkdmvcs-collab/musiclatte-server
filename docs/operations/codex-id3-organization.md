@@ -358,6 +358,13 @@ or scope failures stop the batch with all checkpoints preserved; after correctin
 explicit `batch-next` resumes the same unfinished item. Concurrency is one journal command at a
 time via the private lock file.
 
+Journals, sweep parents and reference guards share one file module. Each is at most 8 MiB when it is
+created and 16 MiB when it is read or updated; a larger one fails with the capacity code of its kind
+(`reference_capacity`, `sweep_capacity`). A command that finds the state file in use fails with its
+lock code, for a reference guard `reference_locked`. A lock whose process no longer exists is taken
+over by exactly one waiting command, so an interrupted command needs no manual cleanup. Do not
+delete a `.lock` or `.lock.takeover` file while a command runs.
+
 The journal contains only API/credential fingerprints, the frozen selection revision, redacted
 source and display metadata, occurrence indexes, stable operation IDs, opaque server IDs, and
 state/error codes. When Gonic gives an unfinished item the ID that a finished item used to have,

@@ -1,15 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type {
   OrganizationSelection,
   OrganizationSelectionSource,
@@ -41,6 +30,12 @@ import {
   type Id3OrganizationSource,
   type Id3OrganizationSweepOutcome,
 } from './id3-organize-item-progress.js';
+import {
+  createId3PrivateState,
+  id3Fingerprint as fingerprint,
+  id3StateBinding,
+  type Id3StateCrashPoint as CrashPoint,
+} from './id3-organize-private-state.js';
 
 export const id3OrganizationBatchSystemFailures = [
   'unauthenticated',
@@ -60,10 +55,6 @@ export interface Id3OrganizationBatchJournal {
   stopCode: string | null;
   items: Id3OrganizationBatchItem[];
 }
-
-type CrashPoint = 'before_write' | 'after_temp_fsync' | 'after_rename';
-
-export type Id3OrganizationBatchCrashPoint = CrashPoint;
 
 function failure(code: string): never {
   throw new Error(`client_failed:${code}`);
@@ -291,105 +282,21 @@ export function decodeId3OrganizationBatchJournal(value: unknown): Id3Organizati
   };
 }
 
-function validateParent(path: string) {
-  if (!isAbsolute(path)) failure('journal_private');
-  try {
-    const parent = lstatSync(dirname(path));
-    if (
-      parent.isSymbolicLink() ||
-      !parent.isDirectory() ||
-      (parent.mode & 0o777) !== 0o700 ||
-      parent.uid !== process.getuid?.()
-    )
-      failure('journal_private');
-  } catch (error) {
-    if (error instanceof Error && error.message === 'client_failed:journal_private') throw error;
-    failure('journal_private');
-  }
-}
-
-function validatePrivateState(path: string) {
-  validateParent(path);
-  try {
-    const stat = lstatSync(path);
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      stat.nlink !== 1 ||
-      (stat.mode & 0o777) !== 0o600 ||
-      stat.uid !== process.getuid?.() ||
-      stat.size < 2 ||
-      stat.size > 2 * 1024 * 1024
-    )
-      failure('journal_private');
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    failure('journal_private');
-  }
-}
-
-function syncDirectory(path: string) {
-  const fd = openSync(dirname(path), 'r');
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-export function acquireId3OrganizationBatchLock(path: string): () => void {
-  validateParent(path);
-  const lock = path + '.lock';
-  let fd: number;
-  try {
-    fd = openSync(lock, 'wx', 0o600);
-    writeFileSync(fd, String(process.pid) + '\n');
-    fsyncSync(fd);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') failure('journal_locked');
-    try {
-      const stat = lstatSync(lock);
-      if (
-        stat.isSymbolicLink() ||
-        !stat.isFile() ||
-        (stat.mode & 0o777) !== 0o600 ||
-        stat.uid !== process.getuid?.()
-      )
-        failure('journal_locked');
-      const pid = Number(readFileSync(lock, 'utf8').trim());
-      if (!Number.isSafeInteger(pid) || pid < 1) failure('journal_locked');
-      try {
-        process.kill(pid, 0);
-        failure('journal_locked');
-      } catch (probe) {
-        if ((probe as NodeJS.ErrnoException).code !== 'ESRCH') throw probe;
-      }
-      unlinkSync(lock);
-      fd = openSync(lock, 'wx', 0o600);
-      writeFileSync(fd, String(process.pid) + '\n');
-      fsyncSync(fd);
-    } catch (staleError) {
-      if (staleError instanceof Error && staleError.message.startsWith('client_failed:'))
-        throw staleError;
-      failure('journal_locked');
-    }
-  }
-  return () => {
-    try {
-      closeSync(fd);
-    } finally {
-      try {
-        unlinkSync(lock);
-      } catch {
-        failure('journal_locked');
-      }
-    }
-  };
-}
-
-function fingerprint(value: unknown) {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
+const store = createId3PrivateState({
+  codes: {
+    private: 'journal_private',
+    invalid: 'journal_invalid',
+    exists: 'journal_exists',
+    locked: 'journal_locked',
+    capacity: 'journal_capacity',
+    binding: 'journal_binding',
+  },
+  decode: decodeId3OrganizationBatchJournal,
+});
+export const acquireId3OrganizationBatchLock = store.lock;
+export const readId3OrganizationBatchJournal = store.read;
+export const verifyId3OrganizationBatchContext = store.readFor;
+const updateJournal = store.update;
 
 export function createId3OrganizationBatchJournal(input: {
   path: string;
@@ -397,124 +304,45 @@ export function createId3OrganizationBatchJournal(input: {
   token: string;
   selection: OrganizationSelection;
 }): Id3OrganizationBatchJournal {
-  validateParent(input.path);
-  const release = acquireId3OrganizationBatchLock(input.path);
-  try {
-    const journal: Id3OrganizationBatchJournal = {
-      schemaVersion: 2,
-      apiFingerprint: fingerprint(['api', input.api]),
-      credentialFingerprint: fingerprint(['credential', input.token]),
-      selectionRevision: input.selection.selectionRevision,
-      source: input.selection.source,
-      stopped: false,
-      stopCode: null,
-      items: input.selection.items.map((item) => ({
-        trackId: item.trackId,
-        title: item.title,
-        artist: item.artist,
-        album: item.album,
-        occurrenceIndexes: [...item.occurrenceIndexes],
-        state: 'pending',
-        errorCode: null,
-        operations: {
-          cover: randomUUID(),
-          organization: randomUUID(),
+  return store.create(input.path, () => ({
+    schemaVersion: 2,
+    ...id3StateBinding(input.api, input.token),
+    selectionRevision: input.selection.selectionRevision,
+    source: input.selection.source,
+    stopped: false,
+    stopCode: null,
+    items: input.selection.items.map((item) => ({
+      trackId: item.trackId,
+      title: item.title,
+      artist: item.artist,
+      album: item.album,
+      occurrenceIndexes: [...item.occurrenceIndexes],
+      state: 'pending',
+      errorCode: null,
+      operations: {
+        cover: randomUUID(),
+        organization: randomUUID(),
+      },
+      coverUploadId: null,
+      metadataSteps: {
+        required: {
+          operationId: randomUUID(),
+          jobId: null,
+          resultRevision: null,
+          serverStage: null,
         },
-        coverUploadId: null,
-        metadataSteps: {
-          required: {
-            operationId: randomUUID(),
-            jobId: null,
-            resultRevision: null,
-            serverStage: null,
-          },
-          optional: {
-            operationId: randomUUID(),
-            jobId: null,
-            resultRevision: null,
-            serverStage: null,
-          },
+        optional: {
+          operationId: randomUUID(),
+          jobId: null,
+          resultRevision: null,
+          serverStage: null,
         },
-        organizationJobId: null,
-        newTrackId: null,
-        serverStage: null,
-      })),
-    };
-    decodeId3OrganizationBatchJournal(journal);
-    try {
-      const fd = openSync(input.path, 'wx', 0o600);
-      try {
-        writeFileSync(fd, JSON.stringify(journal) + '\n');
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      syncDirectory(input.path);
-    } catch {
-      failure('journal_exists');
-    }
-    return journal;
-  } finally {
-    release();
-  }
-}
-
-export function readId3OrganizationBatchJournal(path: string): Id3OrganizationBatchJournal {
-  validatePrivateState(path);
-  try {
-    return decodeId3OrganizationBatchJournal(JSON.parse(readFileSync(path, 'utf8')));
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    return failure('journal_invalid');
-  }
-}
-
-function atomicWrite(path: string, journal: Id3OrganizationBatchJournal, crashAt?: CrashPoint) {
-  const temporary = path + '.tmp';
-  const injected = (point: CrashPoint) => {
-    if (crashAt === point) failure(`injected_${point}`);
-  };
-  let temporaryCreated = false;
-  try {
-    injected('before_write');
-    try {
-      const stale = lstatSync(temporary);
-      if (
-        stale.isSymbolicLink() ||
-        !stale.isFile() ||
-        stale.nlink !== 1 ||
-        (stale.mode & 0o777) !== 0o600 ||
-        stale.uid !== process.getuid?.()
-      )
-        failure('journal_private');
-      unlinkSync(temporary);
-      syncDirectory(path);
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') failure('journal_private');
-    }
-    const fd = openSync(temporary, 'wx', 0o600);
-    temporaryCreated = true;
-    try {
-      writeFileSync(fd, JSON.stringify(journal) + '\n');
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    injected('after_temp_fsync');
-    renameSync(temporary, path);
-    temporaryCreated = false;
-    injected('after_rename');
-    syncDirectory(path);
-  } finally {
-    if (temporaryCreated) {
-      try {
-        unlinkSync(temporary);
-      } catch {
-        // A failed cleanup leaves the previous valid state authoritative and the next write fails closed.
-      }
-    }
-  }
+      },
+      organizationJobId: null,
+      newTrackId: null,
+      serverStage: null,
+    })),
+  }));
 }
 
 export function createId3OrganizationSweepChildJournal(input: {
@@ -525,13 +353,11 @@ export function createId3OrganizationSweepChildJournal(input: {
   selectionRevision: string;
   items: Array<{ ordinal: number; item: UnorganizedSelectionItem }>;
 }): Id3OrganizationBatchJournal {
-  validateParent(input.path);
   if (!opaque(input.selectionId) || !/^[a-f0-9]{64}$/.test(input.selectionRevision))
     failure('journal_invalid');
-  const journal: Id3OrganizationBatchJournal = {
+  return store.create(input.path, () => ({
     schemaVersion: 3,
-    apiFingerprint: fingerprint(['api', input.api]),
-    credentialFingerprint: fingerprint(['credential', input.token]),
+    ...id3StateBinding(input.api, input.token),
     selectionRevision: input.selectionRevision,
     source: { kind: 'unorganized', selectionId: input.selectionId },
     stopped: false,
@@ -539,21 +365,7 @@ export function createId3OrganizationSweepChildJournal(input: {
     items: input.items.map(({ ordinal, item }) =>
       sweepItem(input.selectionRevision, ordinal, item),
     ),
-  };
-  decodeId3OrganizationBatchJournal(journal);
-  try {
-    const fd = openSync(input.path, 'wx', 0o600);
-    try {
-      writeFileSync(fd, JSON.stringify(journal) + '\n');
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    syncDirectory(input.path);
-  } catch {
-    failure('journal_exists');
-  }
-  return journal;
+  }));
 }
 
 function sweepItem(
@@ -639,23 +451,6 @@ export function finalizeId3OrganizationSweepItem(
   });
 }
 
-function updateJournal(
-  path: string,
-  update: (journal: Id3OrganizationBatchJournal) => void,
-  crashAt?: CrashPoint,
-) {
-  const release = acquireId3OrganizationBatchLock(path);
-  try {
-    const journal = readId3OrganizationBatchJournal(path);
-    update(journal);
-    decodeId3OrganizationBatchJournal(journal);
-    atomicWrite(path, journal, crashAt);
-    return journal;
-  } finally {
-    release();
-  }
-}
-
 function currentItem(journal: Id3OrganizationBatchJournal) {
   return journal.items.find((item) => !terminal(item.state));
 }
@@ -721,59 +516,37 @@ export function reopenId3OrganizationSkippedItem(
   crashAt?: CrashPoint,
 ) {
   if (!opaque(retryId)) failure('operation_id');
-  if (
-    dirname(backupPath) !== dirname(path) ||
-    [path, path + '.tmp', path + '.lock'].includes(backupPath)
-  )
-    failure('journal_private');
-  validateParent(backupPath);
-  const release = acquireId3OrganizationBatchLock(path);
-  try {
-    const journal = readId3OrganizationBatchJournal(path);
-    const named = journal.items.filter((entry) => entry.trackId === trackId);
-    if (!named.length) failure('journal_binding');
-    // A lost response can be replayed even after batch-next or an accepted write.
-    if (named.some((entry) => wasId3ItemReopened(entry, retryId))) {
-      const backup = readId3OrganizationBatchJournal(backupPath);
-      if (
-        backup.apiFingerprint !== journal.apiFingerprint ||
-        backup.credentialFingerprint !== journal.credentialFingerprint ||
-        backup.selectionRevision !== journal.selectionRevision ||
-        !backup.items.some((entry) => entry.trackId === trackId && canReopenId3Item(entry))
-      )
-        failure('journal_binding');
-      return journal;
-    }
-    const item = named.find(canReopenId3Item);
-    if (
-      !item ||
-      journal.source.kind === 'unorganized' ||
-      journal.stopped ||
-      currentItem(journal) !== undefined
-    )
-      failure('journal_transition');
-    const before = readFileSync(path);
-    try {
-      const fd = openSync(backupPath, 'wx', 0o600);
-      try {
-        writeFileSync(fd, before);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+  return updateJournal(
+    path,
+    (journal) => {
+      const named = journal.items.filter((entry) => entry.trackId === trackId);
+      if (!named.length) failure('journal_binding');
+      // A lost response can be replayed even after batch-next or an accepted write.
+      if (named.some((entry) => wasId3ItemReopened(entry, retryId))) {
+        const backup = readId3OrganizationBatchJournal(backupPath);
+        if (
+          backup.apiFingerprint !== journal.apiFingerprint ||
+          backup.credentialFingerprint !== journal.credentialFingerprint ||
+          backup.selectionRevision !== journal.selectionRevision ||
+          !backup.items.some((entry) => entry.trackId === trackId && canReopenId3Item(entry))
+        )
+          failure('journal_binding');
+        return false;
       }
-      syncDirectory(backupPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') failure('journal_private');
-    }
-    validatePrivateState(backupPath);
-    if (!readFileSync(backupPath).equals(before)) failure('journal_binding');
-    reopenId3Item(item, retryId);
-    decodeId3OrganizationBatchJournal(journal);
-    atomicWrite(path, journal, crashAt);
-    return journal;
-  } finally {
-    release();
-  }
+      const item = named.find(canReopenId3Item);
+      if (
+        !item ||
+        journal.source.kind === 'unorganized' ||
+        journal.stopped ||
+        currentItem(journal) !== undefined
+      )
+        failure('journal_transition');
+      store.keepCopy(path, backupPath);
+      reopenId3Item(item, retryId);
+      return;
+    },
+    crashAt,
+  );
 }
 
 /** Whether reopening must first prove the song's current revision; a stored replay does not. */
@@ -905,20 +678,6 @@ export function id3OrganizationBatchBinding(path: string, trackId: string) {
   const journal = readId3OrganizationBatchJournal(path);
   if (journal.stopped) failure('batch_stopped');
   return currentBoundItem(journal, trackId);
-}
-
-export function verifyId3OrganizationBatchContext(
-  path: string,
-  api: string,
-  token: string,
-): Id3OrganizationBatchJournal {
-  const journal = readId3OrganizationBatchJournal(path);
-  if (
-    journal.apiFingerprint !== fingerprint(['api', api]) ||
-    journal.credentialFingerprint !== fingerprint(['credential', token])
-  )
-    failure('journal_binding');
-  return journal;
 }
 
 export function id3OrganizationBatchStatus(path: string) {

@@ -1,29 +1,22 @@
-import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { UnorganizedSelectionPage, UnorganizedSelectionSummary } from '@musiclatte/contracts';
 import {
-  acquireId3OrganizationBatchLock,
   appendId3OrganizationSweepChildItems,
   createId3OrganizationSweepChildJournal,
   id3OrganizationBatchStatus,
   readId3OrganizationBatchJournal,
-  type Id3OrganizationBatchCrashPoint,
 } from './id3-organize-batch-journal.js';
 import {
   needsId3LiveCheck,
   terminalId3OrganizationBatchState,
 } from './id3-organize-item-progress.js';
+import {
+  createId3PrivateState,
+  id3Fingerprint as digest,
+  id3StateBinding,
+  type Id3StateCrashPoint,
+} from './id3-organize-private-state.js';
 
 export const id3OrganizationSweepStates = [
   'capturing',
@@ -69,7 +62,6 @@ const exact = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const opaque = (value: unknown, max = 2048): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && /\S/.test(value);
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (code: string): never => {
   throw new Error(`client_failed:${code}`);
 };
@@ -219,103 +211,20 @@ export function decodeId3OrganizationSweepJournal(value: unknown): Id3Organizati
   };
 }
 
-function validateParent(path: string) {
-  if (!isAbsolute(path)) fail('sweep_private');
-  try {
-    const stat = lstatSync(dirname(path));
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isDirectory() ||
-      (stat.mode & 0o777) !== 0o700 ||
-      stat.uid !== process.getuid?.()
-    )
-      fail('sweep_private');
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    fail('sweep_private');
-  }
-}
-
-function validateFile(path: string) {
-  validateParent(path);
-  try {
-    const stat = lstatSync(path);
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      stat.nlink !== 1 ||
-      (stat.mode & 0o777) !== 0o600 ||
-      stat.uid !== process.getuid?.() ||
-      stat.size < 2 ||
-      stat.size > 2 * 1024 * 1024
-    )
-      fail('sweep_private');
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    fail('sweep_private');
-  }
-}
-
-function syncDirectory(path: string) {
-  const fd = openSync(dirname(path), 'r');
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function atomicWrite(
-  path: string,
-  journal: Id3OrganizationSweepJournal,
-  crashAt?: Id3OrganizationBatchCrashPoint,
-) {
-  const temporary = path + '.tmp';
-  const injected = (point: Id3OrganizationBatchCrashPoint) => {
-    if (crashAt === point) fail(`injected_${point}`);
-  };
-  let created = false;
-  try {
-    injected('before_write');
-    try {
-      const stale = lstatSync(temporary);
-      if (
-        stale.isSymbolicLink() ||
-        !stale.isFile() ||
-        stale.nlink !== 1 ||
-        (stale.mode & 0o777) !== 0o600 ||
-        stale.uid !== process.getuid?.()
-      )
-        fail('sweep_private');
-      unlinkSync(temporary);
-      syncDirectory(path);
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') fail('sweep_private');
-    }
-    const fd = openSync(temporary, 'wx', 0o600);
-    created = true;
-    try {
-      writeFileSync(fd, JSON.stringify(journal) + '\n');
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    injected('after_temp_fsync');
-    renameSync(temporary, path);
-    created = false;
-    injected('after_rename');
-    syncDirectory(path);
-  } finally {
-    if (created) {
-      try {
-        unlinkSync(temporary);
-      } catch {
-        // The previous valid file remains authoritative.
-      }
-    }
-  }
-}
+const store = createId3PrivateState({
+  codes: {
+    private: 'sweep_private',
+    invalid: 'sweep_invalid',
+    exists: 'sweep_exists',
+    locked: 'journal_locked',
+    capacity: 'sweep_capacity',
+    binding: 'sweep_binding',
+  },
+  decode: decodeId3OrganizationSweepJournal,
+});
+export const readId3OrganizationSweepJournal = store.read;
+export const verifyId3OrganizationSweepContext = store.readFor;
+const updateSweep = store.update;
 
 function emptyAggregate(total: number): Id3OrganizationSweepAggregate {
   return {
@@ -337,101 +246,43 @@ export function createId3OrganizationSweepJournal(input: {
   token: string;
   page: UnorganizedSelectionPage;
 }) {
-  validateParent(input.path);
-  try {
-    lstatSync(input.path);
-    fail('sweep_exists');
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') fail('sweep_private');
-  }
-  const initialCount = input.page.items.length;
-  const files = initialCount
-    ? [
-        {
-          file: shardFile(input.path, input.page.selectionId, 0),
-          itemCount: initialCount,
-        },
-      ]
-    : [];
-  if (initialCount)
-    createId3OrganizationSweepChildJournal({
-      path: join(dirname(input.path), files[0]!.file),
-      api: input.api,
-      token: input.token,
+  return store.create(input.path, () => {
+    const initialCount = input.page.items.length;
+    const files = initialCount
+      ? [
+          {
+            file: shardFile(input.path, input.page.selectionId, 0),
+            itemCount: initialCount,
+          },
+        ]
+      : [];
+    if (initialCount)
+      createId3OrganizationSweepChildJournal({
+        path: join(dirname(input.path), files[0]!.file),
+        api: input.api,
+        token: input.token,
+        selectionId: input.page.selectionId,
+        selectionRevision: input.page.inventoryRevision,
+        items: input.page.items.map((item, ordinal) => ({ ordinal, item })),
+      });
+    const complete = input.page.nextCursor === null;
+    const countsMatch = initialCount === input.page.summary.needsOrganization;
+    return {
+      schemaVersion: 1,
+      ...id3StateBinding(input.api, input.token),
       selectionId: input.page.selectionId,
       selectionRevision: input.page.inventoryRevision,
-      items: input.page.items.map((item, ordinal) => ({ ordinal, item })),
-    });
-  const complete = input.page.nextCursor === null;
-  const countsMatch = initialCount === input.page.summary.needsOrganization;
-  const journal: Id3OrganizationSweepJournal = {
-    schemaVersion: 1,
-    apiFingerprint: digest(['api', input.api]),
-    credentialFingerprint: digest(['credential', input.token]),
-    selectionId: input.page.selectionId,
-    selectionRevision: input.page.inventoryRevision,
-    capturedAt: input.page.capturedAt,
-    expiresAt: input.page.expiresAt,
-    summary: input.page.summary,
-    state: complete ? (countsMatch ? 'ready' : 'blocked') : 'capturing',
-    blockCode: complete && !countsMatch ? 'selection_count_mismatch' : null,
-    nextCursor: input.page.nextCursor,
-    capturedItemCount: initialCount,
-    shards: files,
-    aggregate: emptyAggregate(initialCount),
-  };
-  decodeId3OrganizationSweepJournal(journal);
-  try {
-    const fd = openSync(input.path, 'wx', 0o600);
-    try {
-      writeFileSync(fd, JSON.stringify(journal) + '\n');
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    syncDirectory(input.path);
-  } catch {
-    fail('sweep_exists');
-  }
-  return journal;
-}
-
-export function readId3OrganizationSweepJournal(path: string) {
-  validateFile(path);
-  try {
-    return decodeId3OrganizationSweepJournal(JSON.parse(readFileSync(path, 'utf8')));
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('client_failed:')) throw error;
-    return fail('sweep_invalid');
-  }
-}
-
-function updateSweep(
-  path: string,
-  update: (journal: Id3OrganizationSweepJournal) => void,
-  crashAt?: Id3OrganizationBatchCrashPoint,
-) {
-  const release = acquireId3OrganizationBatchLock(path);
-  try {
-    const journal = readId3OrganizationSweepJournal(path);
-    update(journal);
-    decodeId3OrganizationSweepJournal(journal);
-    atomicWrite(path, journal, crashAt);
-    return journal;
-  } finally {
-    release();
-  }
-}
-
-export function verifyId3OrganizationSweepContext(path: string, api: string, token: string) {
-  const journal = readId3OrganizationSweepJournal(path);
-  if (
-    journal.apiFingerprint !== digest(['api', api]) ||
-    journal.credentialFingerprint !== digest(['credential', token])
-  )
-    fail('sweep_binding');
-  return journal;
+      capturedAt: input.page.capturedAt,
+      expiresAt: input.page.expiresAt,
+      summary: input.page.summary,
+      state: complete ? (countsMatch ? 'ready' : 'blocked') : 'capturing',
+      blockCode: complete && !countsMatch ? 'selection_count_mismatch' : null,
+      nextCursor: input.page.nextCursor,
+      capturedItemCount: initialCount,
+      shards: files,
+      aggregate: emptyAggregate(initialCount),
+    };
+  });
 }
 
 function shardFile(path: string, selectionId: string, index: number) {
@@ -444,8 +295,8 @@ export function appendId3OrganizationSweepPage(
   token: string,
   page: UnorganizedSelectionPage,
   options: {
-    parentCrashAt?: Id3OrganizationBatchCrashPoint;
-    childCrashAt?: Id3OrganizationBatchCrashPoint;
+    parentCrashAt?: Id3StateCrashPoint;
+    childCrashAt?: Id3StateCrashPoint;
   } = {},
 ) {
   const journal = verifyId3OrganizationSweepContext(path, api, token);

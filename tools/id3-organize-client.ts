@@ -64,6 +64,7 @@ import {
   createId3ReferenceSnapshot,
   verifyId3ReferenceContext,
 } from './id3-organize-reference-guard.js';
+import { id3PrivateStateLimits } from './id3-organize-private-state.js';
 
 type MetadataValues = Partial<{
   title: string;
@@ -1084,7 +1085,7 @@ export async function runId3OrganizeCommand(options: Id3OrganizeCommandOptions):
     const plan = planId3TargetReplacement(binding);
     const digest = (filePath: string) =>
       createHash('sha256')
-        .update(privateFile(filePath, 4 * 1024 * 1024, 'replacement_evidence'))
+        .update(privateFile(filePath, id3PrivateStateLimits.read, 'replacement_evidence'))
         .digest('hex');
     const backupReceiptDigest = digest(replacement.backupReceiptPath);
     const referenceSnapshotDigests = replacement.referenceSnapshotPaths.map(digest);
