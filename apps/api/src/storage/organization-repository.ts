@@ -25,7 +25,8 @@ import {
 } from '../metadata/organization-state.js';
 import { decodeMetadataReferences, type MetadataReferences } from '../metadata/reference-check.js';
 import { transientSqliteContention } from './sqlite-contention.js';
-import { claimIsLive, metadataInProgress } from './library-file-occupancy.js';
+import { createCurationClaims } from './curation-claims.js';
+import { metadataInProgress } from './library-file-occupancy.js';
 
 type Row = Record<string, SQLOutputValue>;
 const stateOf = (row: Row): OrganizationState => ({
@@ -256,6 +257,7 @@ export function createOrganizationRepository(options: {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error('invalid_time');
     return value;
   };
+  const claims = createCurationClaims(db, now);
   const atomic = <T>(work: () => T): T => (db.isTransaction ? work() : database.transaction(work));
   const event = (itemId: string, kind: string, payload: unknown) =>
     db
@@ -1328,23 +1330,9 @@ export function createOrganizationRepository(options: {
                 .get(aliasId, aliasId, aliasId, aliasId)
             : null;
           const activeClaim =
-            candidate && trackRef
-              ? (() => {
-                  const currentTime = now();
-                  return db
-                    .prepare(
-                      `SELECT 1 FROM curation_claim_items items
-                       JOIN curation_claims claims ON claims.id=items.claim_id
-                       WHERE items.track_ref IN (@trackRef,@candidateId)
-                         AND ${claimIsLive('claims', '@currentTime')} LIMIT 1`,
-                    )
-                    .get({
-                      trackRef,
-                      candidateId: text(candidate.id),
-                      currentTime,
-                    });
-                })()
-              : null;
+            candidate !== null &&
+            trackRef !== null &&
+            [trackRef, text(candidate.id)].some((ref) => claims.onTrack(ref) !== null);
           let retiredKeyConflict = alias
             ? db
                 .prepare(

@@ -18,7 +18,8 @@ The standard adapter now preserves optional `genre`. Projection evidence separat
 file fields from standard index fields and file-only albumArtist/lyrics. gonic's scalar artist
 and genre projections can represent one of multiple file values; their full arrays are not
 claimed as standard verification. Empty title falls back to the filename including extension.
-An absent track artist may fall back to an album artist. Missing standard values do not count
+An absent artist or album is shown as `Unknown Artist` or `Unknown Album`, or as an album artist.
+Both sides are trimmed and compared in Unicode NFC. Missing standard values do not count
 as positive evidence. Mixed folder albums can report another track's album metadata and remain
 `reflection_mismatch` when the current job changes that projection; the server does not retag or
 move files to conceal that limitation. Completion compares only the standard projection fields
@@ -27,7 +28,11 @@ written by the current job, so a title-only edit is not held indefinitely by gon
 for every job, and any mismatch in a field that the job did change still blocks success.
 
 When gonic itself refuses the stored credential, the edit ends as `recovery_required` with
-`permission_changed`. An outage, or an HTTP error from a proxy, is retried.
+`permission_changed`. An outage, or an HTTP error from a proxy, is retried. An edit that cannot ask
+gonic before it touches the file goes back to `queued`, tries again every 30 seconds and ends as
+`failed` a day after it was accepted. Permission is asked
+once more when the backup and the candidate exist; an outage in those seconds ends the edit as
+`failed` with the file unchanged, and the user can submit it again.
 
 A changed song ID, ordered occurrence/star mismatch or missing baseline is `reference_conflict`.
 The candidate ID is not made a new available MediaLink and no playlists, stars or aliases are
@@ -59,7 +64,8 @@ unique succeeded edge chain from the original ID to the current ID; all other ch
 The response remains additive `schemaVersion: 1`. Existing clients may ignore the new JSON key. A
 new client reading an older server should derive a missing value as `unchanged` only when old and
 new IDs match, otherwise as `replacement_unresolved`; only explicit `replacement_verified` permits
-automatic changed-ID convergence. Snapshot and cursor delta use the same current MediaLink binding
+automatic changed-ID convergence. The web player follows such a change: the queue takes the new ID,
+the sound goes on, and resuming or a broken stream continues at the same position under it. Snapshot and cursor delta use the same current MediaLink binding
 and organization ledger projection. Organization job/item IDs, stages, paths, actor tokens,
 evidence, and checkpoints are never serialized.
 

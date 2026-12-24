@@ -95,6 +95,7 @@ export function validateSchema(db: DatabaseSync): void {
     'organization_identity_publications',
     'organization_selection_snapshots',
     'organization_selection_snapshot_items',
+    'organization_target_replacements',
   ])
     db.prepare(`SELECT * FROM ${table} LIMIT 0`);
   db.prepare(

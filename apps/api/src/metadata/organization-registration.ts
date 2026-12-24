@@ -1,10 +1,10 @@
+import { posix } from 'node:path';
+import { checkGonicProjection } from './gonic-projection.js';
 import type { MetadataTagSnapshot } from './helper-client.js';
 import type { ManagementDatabase } from '../storage/database.js';
 import type { OrganizationClaim } from '../storage/organization-repository.js';
 import type { SubsonicClient } from '../subsonic/client.js';
 import { createLibraryVisibility, type FindSong } from '../subsonic/library-visibility.js';
-import { sanitizeMediaName } from '../imports/file-keys.js';
-import { curationSnapshot } from '../curation/reconciliation.js';
 
 interface RegistrationRepositoryPort {
   transition(
@@ -28,38 +28,6 @@ interface RegistrationRepositoryPort {
       newTrackId: string;
     },
   ): unknown;
-}
-
-function scalar(value: string | null) {
-  return value?.normalize('NFC').trim() || undefined;
-}
-
-/** gonic's standard projection is verified independently from file-only albumArtist/lyrics. */
-export function verifyOrganizationProjection(
-  song: Record<string, unknown>,
-  snapshot: MetadataTagSnapshot,
-  targetKey: string,
-) {
-  const title = scalar(snapshot.values.title);
-  const artist = snapshot.values.artist.map((value) => value.normalize('NFC').trim()).find(Boolean);
-  const album = scalar(snapshot.values.album);
-  const track = snapshot.values.trackNumber?.match(/^([1-9]\d*)/)?.[1];
-  const year = snapshot.values.year?.match(/^(\d{4})/)?.[1];
-  const genre = snapshot.values.genre.map((value) => value.normalize('NFC').trim()).find(Boolean);
-  const albumDirectory = targetKey.split('/').at(-2);
-  if (
-    !title ||
-    !artist ||
-    !album ||
-    song.title !== title ||
-    song.artist !== artist ||
-    song.album !== album ||
-    (track !== undefined && Number(song.track) !== Number(track)) ||
-    (year !== undefined && Number(song.year) !== Number(year)) ||
-    (genre !== undefined && song.genre !== genre) ||
-    albumDirectory !== sanitizeMediaName(album)
-  )
-    throw new Error('projection_mismatch');
 }
 
 export function createOrganizationRegistration(options: {
@@ -115,11 +83,13 @@ export function createOrganizationRegistration(options: {
           throw new Error('registration_path');
         const inspected = await options.inspect(claim.targetKey, signal);
         if (inspected.audioIdentity !== claim.audioIdentity) throw new Error('audio_mismatch');
-        verifyOrganizationProjection(
-          current.song as unknown as Record<string, unknown>,
-          inspected.snapshot,
-          claim.targetKey,
-        );
+        // The path plan chose the folder and gonic may prefer an original release year.
+        const { mismatched } = checkGonicProjection(inspected.snapshot, current.song, {
+          fields: ['title', 'artist', 'album', 'trackNumber', 'genre'],
+          filename: posix.basename(claim.targetKey),
+          album: 'same_folder',
+        });
+        if (mismatched.length) throw new Error('projection_mismatch');
         turn.assertOwned();
         const targetFileIdentity = options.fileIdentity(claim.libraryId, claim.targetKey);
         const revision = options.revision(

@@ -292,7 +292,7 @@ it('recovers the accepted job while an earlier interrupted claim is still live',
     s.hooks.before = undefined;
     s.hooks.after = undefined;
     await s.run({ command: 'batch-next' });
-    expect(s.c.repository.activeClaim(s.c.trackRef)).toBeDefined();
+    expect(s.c.repository.claims.onTrack(s.c.trackRef)).not.toBeNull();
     expect((await s.run({ revision })).job.id).toBe(s.jobId());
   } finally {
     await s.cleanup();

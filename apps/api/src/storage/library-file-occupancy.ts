@@ -6,7 +6,8 @@ import {
   organizationStages,
   type OrganizationStage,
 } from '../metadata/organization-state.js';
-import { isOrganizationAlbumProjectionPending } from '../metadata/organization-album-projection.js';
+import { createCurationClaims } from './curation-claims.js';
+import { isOrganizationAlbumProjectionPending } from '../metadata/gonic-projection.js';
 
 /** Unfinished metadata work, for queries that join `metadata_items` under the given alias. */
 export const metadataInProgress = (alias: string) =>
@@ -33,10 +34,6 @@ const organizationHoldsFile = (onlyStarted: boolean) =>
     ),
   )}) AND NOT ${organizationAbandoned}`;
 
-/** A curation claim that still holds its files. Bind the current time where `now` appears. */
-export const claimIsLive = (alias: string, now = '?') =>
-  `${alias}.released_at IS NULL AND ${alias}.created_at<=${now} AND ${alias}.lease_until>${now} AND ${alias}.claim_epoch=(SELECT claim_epoch FROM curation_state WHERE singleton=1)`;
-
 export interface MetadataFileWork {
   itemId: string;
   jobId: string;
@@ -47,6 +44,7 @@ export interface MetadataFileWork {
 
 /** Answers whether a library file is in use, and by what. Every caller asks here. */
 export function createLibraryFileOccupancy(db: DatabaseSync, clock: () => number) {
+  const claims = createCurationClaims(db, clock);
   const work = (join: string, where: string, ...values: string[]): MetadataFileWork[] =>
     db
       .prepare(
@@ -63,16 +61,6 @@ export function createLibraryFileOccupancy(db: DatabaseSync, clock: () => number
     db.prepare(`${sql} LIMIT 1`).get(...values) !== undefined;
   const metadataWork = (fileIdentity: string) => work('', 'i.file_identity=?', fileIdentity);
 
-  function liveClaim(fileIdentity: string): { id: string; actorKey: string } | null {
-    const now = clock();
-    const row = db
-      .prepare(
-        `SELECT c.id,c.actor_key FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id WHERE i.file_identity=? AND ${claimIsLive('c')} LIMIT 1`,
-      )
-      .get(fileIdentity, now, now);
-    return row ? { id: String(row.id), actorKey: String(row.actor_key) } : null;
-  }
-
   function assertNoForeignWork(
     fileIdentity: string,
     actorKey: string | undefined,
@@ -84,7 +72,7 @@ export function createLibraryFileOccupancy(db: DatabaseSync, clock: () => number
       )
     )
       throw new Error('file_busy');
-    const claim = liveClaim(fileIdentity);
+    const claim = claims.onFile(fileIdentity);
     if (claim && claim.actorKey !== actorKey) throw new Error('file_conflict');
   }
 
@@ -105,15 +93,7 @@ export function createLibraryFileOccupancy(db: DatabaseSync, clock: () => number
         libraryId,
         relativeFileKey,
       ),
-    liveClaim,
-    isLiveClaim(claimId: string) {
-      const now = clock();
-      return (
-        db
-          .prepare(`SELECT 1 FROM curation_claims c WHERE c.id=? AND ${claimIsLive('c')}`)
-          .get(claimId, now, now) !== undefined
-      );
-    },
+    liveClaim: claims.onFile,
     /**
      * Throws `file_busy` or `file_conflict`. Without an actor the caller is a worker that owns its
      * publication and may see past its own interrupted import.

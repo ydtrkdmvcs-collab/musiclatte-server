@@ -110,10 +110,14 @@ and requires exactly one leaf at the immutable target key. A zero/multiple candi
 lost scan lease, old-path presence, or audio mismatch remains gonic-owned recovery; a worker never
 releases another owner's scan lease.
 
-The exact candidate is then checked against the target file's trusted ID3 snapshot. gonic's
-title, artist, album, track, year, and genre projection must agree, and the album directory must
-equal the sanitized ID3 album. Album artist and lyrics remain file-only evidence because gonic's
-standard song projection does not carry those fields.
+The exact candidate is then checked against the target file's trusted ID3 snapshot.
+`metadata/gonic-projection.ts` owns what gonic shows for a tag; metadata reflection and curation
+completion ask the same module. Title, artist, track and genre must agree. The path plan already
+chose the album directory, so registration does not derive it again, and since gonic takes the album
+title from the first file of the directory, a title that leads to the same directory is accepted.
+The year is not a condition: gonic prefers an original release date that the snapshot does not
+carry. Album artist and lyrics remain file-only evidence because gonic's standard song projection
+does not carry those fields.
 
 Rebinding updates the existing MediaLink row instead of creating a replacement. Relative key,
 opaque gonic ID (whether retained or newly issued), availability, revision, metadata items'

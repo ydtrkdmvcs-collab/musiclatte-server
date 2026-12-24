@@ -195,7 +195,7 @@ it('enforces purpose scopes, renew generation and clock rollback while optional 
     });
     expect(preview.json().editable).toBe(false);
     c.setNow(c.clock() - 1);
-    expect(c.repository.activeClaim(c.trackRef)).toBeUndefined();
+    expect(c.repository.claims.onTrack(c.trackRef)).toBeNull();
   } finally {
     await c.cleanup();
   }
@@ -317,7 +317,7 @@ it('distinguishes stale revision and active file fences without creating permane
     } finally {
       await lock.release();
     }
-    expect(c.repository.activeClaim(c.trackRef)).toBeUndefined();
+    expect(c.repository.claims.onTrack(c.trackRef)).toBeNull();
     const accepted = await c.post(
       'curation-claims',
       { ...request, operationId: randomUUID() },
@@ -346,6 +346,53 @@ it('distinguishes stale revision and active file fences without creating permane
       .prepare('UPDATE access_tokens SET revoked_at=?,encrypted_proof=NULL')
       .run(c.clock());
     expect((await c.post('curation-claims', request, headers)).statusCode).toBe(401);
+  } finally {
+    await c.cleanup();
+  }
+});
+
+/** The refusal carries no claim ID, so nobody could ever release what the request had reserved. */
+it('reserves nothing when a later target refuses the whole request', async () => {
+  const c = await createCurationMutationContext();
+  try {
+    const db = c.storage.db.connection;
+    const headers = await c.token();
+    const first = {
+      trackId: 'track-1',
+      expectedRevision: c.repository.get(c.trackRef)!.fileRevision!,
+    };
+    const second = { trackId: 'track-2', expectedRevision: 'revision' };
+    const request = (targets: object[]) => ({
+      operationId: randomUUID(),
+      purpose: 'optional_enrichment',
+      fields: ['album'],
+      targets,
+    });
+    const earlier = (await c.post('curation-claims', request([first]), headers)).json().claimId;
+    const other = c.repository.discover({
+      libraryId: 'music',
+      trackId: second.trackId,
+      format: 'mp3',
+    });
+    db.prepare(
+      "UPDATE curation_tracks SET file_identity=?,validation='verified',binding_revision=1 WHERE id=?",
+    ).run('b'.repeat(64), other);
+    // The same account still holds the second song through its earlier claim.
+    db.prepare('UPDATE curation_claim_items SET track_ref=? WHERE claim_id=?').run(other, earlier);
+
+    const both = request([first, second]);
+    expect((await c.post('curation-claims', both, headers)).statusCode).toBe(409);
+
+    expect(c.repository.claims.onTrack(c.trackRef)).toBeNull();
+    expect(c.repository.claims.onTrack(other)?.id).toBe(earlier);
+    await c.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/curation-claims/${earlier}`,
+      headers: { authorization: headers.authorization },
+    });
+    const repeated = (await c.post('curation-claims', both, headers)).json();
+    expect(repeated.claimId).not.toBeNull();
+    expect(repeated.results[0]).toEqual({ trackId: 'track-1', status: 'granted' });
   } finally {
     await c.cleanup();
   }

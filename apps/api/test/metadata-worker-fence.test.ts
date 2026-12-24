@@ -8,6 +8,7 @@ import { createMetadataFileStore } from '../src/metadata/file-store.js';
 import { createMetadataRevision } from '../src/metadata/revision.js';
 import { createMetadataWorker } from '../src/metadata/worker.js';
 import { createMetadataRepository } from '../src/storage/metadata-repository.js';
+import { SubsonicError } from '../src/subsonic/errors.js';
 
 let context: Awaited<ReturnType<typeof createCurationMutationContext>> | undefined;
 afterEach(async () => {
@@ -16,7 +17,10 @@ afterEach(async () => {
 });
 
 /** An accepted edit, its worker and the file fence that import, curation and metadata share. */
-async function makeSUT(authorize: (call: number) => void = () => {}) {
+async function makeSUT(
+  authorize: (call: number) => void = () => {},
+  beforeWrite: () => void = () => {},
+) {
   const c = await createCurationMutationContext();
   context = c;
   const headers = await c.token();
@@ -67,6 +71,7 @@ async function makeSUT(authorize: (call: number) => void = () => {}) {
       authorize(++calls);
       return { preserveOwnership: true };
     },
+    beforeWrite: async () => beforeWrite(),
     revision: (work, digest) =>
       revisions.fileRevision({
         libraryId: work.libraryId,
@@ -113,5 +118,48 @@ describe('metadata worker and the shared file fence', () => {
     await s.worker.runOnce();
 
     expect(s.item()).toEqual({ stage: 'file_saved', error_code: null });
+  });
+
+  it.each(['permission check', 'reading of playlists and favorites'])(
+    'waits when gonic does not answer the %s before the edit',
+    async (question) => {
+      let down = true;
+      const ask = () => {
+        if (down) throw new SubsonicError('network');
+      };
+      const s = await (question === 'permission check' ? makeSUT(ask) : makeSUT(undefined, ask));
+      const before = s.bytes();
+      await s.worker.runOnce();
+      expect(s.item()).toEqual({ stage: 'queued', error_code: null });
+      expect(s.bytes()).toEqual(before);
+      expect(await s.worker.runOnce()).toBe(false);
+
+      down = false;
+      s.c.setNow(s.c.clock() + 60_000);
+      await s.worker.runOnce();
+
+      expect(s.item()).toEqual({ stage: 'file_saved', error_code: null });
+    },
+  );
+
+  it('stops waiting for gonic a day after the edit was accepted', async () => {
+    const s = await makeSUT(() => {
+      throw new SubsonicError('timeout');
+    });
+    const accepted = s.c.clock();
+    s.c.setNow(accepted + 23 * 3_600_000);
+    await s.worker.runOnce();
+    expect(s.item()).toEqual({ stage: 'queued', error_code: null });
+    s.c.setNow(accepted + 25 * 3_600_000);
+    await s.worker.runOnce();
+    expect(s.item()).toEqual({ stage: 'failed', error_code: 'write_failed' });
+  });
+
+  it('ends an edit whose question gonic answered with a refusal', async () => {
+    const s = await makeSUT(undefined, () => {
+      throw new SubsonicError('not_found', 70);
+    });
+    await s.worker.runOnce();
+    expect(s.item()).toEqual({ stage: 'failed', error_code: 'write_failed' });
   });
 });

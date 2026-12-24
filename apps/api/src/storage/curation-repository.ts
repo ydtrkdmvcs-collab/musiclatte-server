@@ -3,7 +3,6 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import {
   curationFields,
   optionalCurationFields,
-  requiredCurationFields,
   decodeCurationTrack,
   decodeCompletionReceipt,
   decodeFieldState,
@@ -23,7 +22,7 @@ import {
   type CurationEvent,
 } from '../curation/state.js';
 import type { ManagementDatabase } from './database.js';
-import { claimIsLive } from './library-file-occupancy.js';
+import { createCurationClaims, validateCurationClaims } from './curation-claims.js';
 
 type Row = Record<string, SQLOutputValue>;
 export interface CurationScope {
@@ -151,19 +150,13 @@ export function createCurationRepository(options: {
   createCurationPolicy(limits);
   if (cursorKey.length < 32) throw new Error('Invalid curation cursor key');
   const db = database.connection;
+  const claims = createCurationClaims(db, clock);
   const atomic = <T>(fn: () => T): T => (db.isTransaction ? fn() : database.transaction(fn));
   const rowFor = (id: string) => db.prepare('SELECT * FROM curation_tracks WHERE id=?').get(id);
   const epoch = () =>
     String(
       db.prepare('SELECT claim_epoch FROM curation_state WHERE singleton=1').get()!.claim_epoch,
     );
-  function activeClaim(id: string) {
-    return db
-      .prepare(
-        `SELECT c.* FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id WHERE i.track_ref=? AND ${claimIsLive('c')} ORDER BY c.created_at LIMIT 1`,
-      )
-      .get(id, clock(), clock());
-  }
   function get(id: string): CurationTrack | null {
     const row = rowFor(id);
     if (!row) return null;
@@ -173,7 +166,7 @@ export function createCurationRepository(options: {
         .all(id)
         .map((field) => [String(field.field), fieldState(field)]),
     ) as Record<CurationField, FieldState>;
-    const claim = activeClaim(id);
+    const claim = claims.onTrack(id);
     const receiptRow = row.receipt_id
       ? db.prepare('SELECT * FROM curation_receipts WHERE id=?').get(row.receipt_id)
       : null;
@@ -190,8 +183,8 @@ export function createCurationRepository(options: {
           : { ...state(row), baseStatus: 'needs_review' },
         claim
           ? {
-              purpose: claim.purpose as 'required_review' | 'optional_enrichment',
-              leaseUntil: Number(claim.lease_until),
+              purpose: claim.purpose,
+              leaseUntil: claim.leaseUntil,
             }
           : null,
         clock(),
@@ -270,7 +263,7 @@ export function createCurationRepository(options: {
   return {
     atomic,
     get,
-    activeClaim,
+    claims,
     rowFor,
     event,
     coverage,
@@ -537,6 +530,18 @@ export function createCurationRepository(options: {
         );
       if (updated.changes !== 1) throw new Error('operation_conflict');
     },
+    /** Keeps what the operation asked for and replaces only its answer. */
+    updateOperationResult(actorKey: string, route: string, operationId: string, result: unknown) {
+      db.prepare(
+        'UPDATE curation_operations SET result_json=? WHERE actor_key=? AND route=? AND operation_hash=?',
+      ).run(JSON.stringify(result), actorKey, route, hash(operationId));
+    },
+    /** Forgets an unfinished operation, so sending it again starts over. */
+    dropOperation(actorKey: string, route: string, operationId: string) {
+      db.prepare(
+        'DELETE FROM curation_operations WHERE actor_key=? AND route=? AND operation_hash=?',
+      ).run(actorKey, route, hash(operationId));
+    },
     list(scope: CurationScope, input: CurationFilter, limit = 25, nextCursor?: string) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
         throw new Error('invalid_limit');
@@ -685,18 +690,7 @@ export function validateCurationStorage(db: DatabaseSync): void {
       throw new Error('Invalid curation operation');
     parse(row.result_json);
   }
-  for (const row of db.prepare('SELECT * FROM curation_claims').iterate()) {
-    const fields = parse(row.fields_json);
-    const allowed: readonly CurationField[] =
-      row.purpose === 'required_review' ? requiredCurationFields : optionalCurationFields;
-    if (
-      !Array.isArray(fields) ||
-      !fields.length ||
-      new Set(fields).size !== fields.length ||
-      !fields.every((field) => allowed.includes(field))
-    )
-      throw new Error('Invalid curation claim');
-  }
+  validateCurationClaims(db);
   if (
     db
       .prepare(

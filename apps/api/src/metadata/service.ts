@@ -27,7 +27,7 @@ import {
 import { createMetadataProvider, metadataReady } from './provider.js';
 import type { VerifiedMetadataSession as Verified, ResolvedMetadataFile } from './resolver.js';
 import { createMetadataCoverService } from './cover-service.js';
-import { canEditMetadata } from './policy.js';
+import { canEditMetadata, canRestoreMetadata, isRestoreManager } from './policy.js';
 import { createLibraryFileOccupancy } from '../storage/library-file-occupancy.js';
 import { createMetadataJobAuthorizer } from '../auth/metadata-job-authorizer.js';
 
@@ -70,10 +70,12 @@ export function createMetadataService(service: SessionService) {
     const editAllowed = canEditMetadata(options.policy, v.identity.username, job.libraryId);
     const restoreAllowed =
       !isTokenPrincipal(v) &&
-      v.identity.adminRole &&
-      options.policy.restoreManagers.includes(v.identity.username) &&
-      library.writeProfile === 'exclusive' &&
-      library.preserveOwnership;
+      canRestoreMetadata(
+        options.policy,
+        // The library is one of the folders this account sees; that was checked above.
+        { ...v.identity, musicFolderIds: [library.musicFolderId] },
+        job.libraryId,
+      );
     for (const item of job.items) {
       item.restoreAvailable = item.restoreAvailable && restoreAllowed;
       item.recoveryActions = item.recoveryActions.filter(
@@ -516,14 +518,9 @@ export function createMetadataService(service: SessionService) {
       const old = parent.items.find((entry) => entry.itemId === body.itemId);
       if (!old) throw new ApiError(404, 'not_found');
       if (!old.restoreAvailable)
-        throw new ApiError(
-          v.identity.adminRole && options.policy.restoreManagers.includes(v.identity.username)
-            ? 409
-            : 403,
-          v.identity.adminRole && options.policy.restoreManagers.includes(v.identity.username)
-            ? 'conflict'
-            : 'forbidden',
-        );
+        throw isRestoreManager(options.policy, v.identity)
+          ? new ApiError(409, 'conflict')
+          : new ApiError(403, 'forbidden');
       const file = await resolved(
         v,
         { trackId: old.currentTrackId, expectedRevision: body.currentExpectedRevision },

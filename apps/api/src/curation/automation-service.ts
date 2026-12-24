@@ -39,7 +39,6 @@ export function createAutomationService(service: SessionService) {
   const repo = q.repository;
   const config = service.options.automation!;
   const fence = config.curation!.fence!;
-  const db = config.database.connection;
   const decide = createVerifiedFile(service, claims);
   const metadata = createMetadataService(service);
   const jobs = createMetadataRepository(p.options);
@@ -81,10 +80,6 @@ export function createAutomationService(service: SessionService) {
     });
   }
   const retryableRejectedOperation = (saved: StoredJob) => saved.jobId === null;
-  const heldClaim = (actorKey: string, claimId: string) =>
-    db
-      .prepare('SELECT generation FROM curation_claims WHERE id=? AND actor_key=?')
-      .get(claimId, actorKey);
   /**
    * A claim is the right to submit, not what was submitted, so a replay may carry another claim.
    * Stored rows hash the whole body: the comparison restores the claim they were submitted under.
@@ -94,7 +89,7 @@ export function createAutomationService(service: SessionService) {
     const saved = repo.operationResult(actorKey, 'write', body.operationId) as StoredJob | null;
     if (!saved) return { saved: null, retryRejected: false, expectedIntent: null };
     const generations = new Set([body.automation.claimGeneration]);
-    const latest = Number(heldClaim(actorKey, saved.claimId)?.generation ?? 0);
+    const latest = repo.claims.owned(saved.claimId, actorKey)?.generation ?? 0;
     for (let generation = latest; generation > 0; generation--) generations.add(generation);
     for (const claimGeneration of generations) {
       const expectedIntent = {
@@ -150,9 +145,9 @@ export function createAutomationService(service: SessionService) {
             body.automation.purpose,
             fields,
           );
-          if (baseline.expected_revision !== target.expectedRevision)
+          if (baseline.expectedRevision !== target.expectedRevision)
             throw new Error('revision_conflict');
-          const held = await hold(String(baseline.file_identity));
+          const held = await hold(baseline.fileIdentity);
           locks.push(held);
           if (!body.dryRun) generations.push(publications.begin(held.fileIdentity, held.nonce));
           publications.assertAvailable(held.fileIdentity, scope.actorKey, {
@@ -161,7 +156,7 @@ export function createAutomationService(service: SessionService) {
           const file = await p.resolver.resolve(principal, target.trackId, 'edit');
           if (
             file.fileIdentity !== held.fileIdentity ||
-            file.bindingRevision !== baseline.binding_revision ||
+            file.bindingRevision !== baseline.bindingRevision ||
             file.fileRevision !== target.expectedRevision
           )
             throw new Error('revision_conflict');
@@ -285,7 +280,7 @@ export function createAutomationService(service: SessionService) {
           admissionResults: admission,
         };
         // Without a claim of its own this was only a lookup, so it must not decide the operation.
-        if (!jobId && !heldClaim(scope.actorKey, body.automation.claimId)) return result;
+        if (!jobId && !repo.claims.owned(body.automation.claimId, scope.actorKey)) return result;
         if (replay.saved)
           repo.replaceOperationResult(
             scope.actorKey,
@@ -323,7 +318,7 @@ export function createAutomationService(service: SessionService) {
       'optional_enrichment',
       [body.field],
     );
-    if (baseline.expected_revision !== body.expectedRevision) throw new ApiError(409, 'conflict');
+    if (baseline.expectedRevision !== body.expectedRevision) throw new ApiError(409, 'conflict');
     try {
       return await decide({
         principal,
@@ -331,8 +326,8 @@ export function createAutomationService(service: SessionService) {
         trackId,
         trackRef,
         access: 'edit',
-        fileIdentity: String(baseline.file_identity),
-        bindingRevision: baseline.binding_revision,
+        fileIdentity: baseline.fileIdentity,
+        bindingRevision: baseline.bindingRevision,
         expectedRevision: body.expectedRevision,
         guard(verified) {
           if (verified)

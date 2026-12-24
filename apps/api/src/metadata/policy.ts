@@ -128,6 +128,12 @@ export function canEditMetadata(
     )
   );
 }
+export function isRestoreManager(
+  policy: MetadataPolicy,
+  identity: { username: string; adminRole: boolean },
+): boolean {
+  return identity.adminRole && policy.restoreManagers.includes(identity.username);
+}
 export function canRestoreMetadata(
   policy: MetadataPolicy,
   identity: { username: string; adminRole: boolean; musicFolderIds: readonly string[] },
@@ -135,8 +141,7 @@ export function canRestoreMetadata(
 ): boolean {
   return (
     policy.enabled &&
-    identity.adminRole &&
-    policy.restoreManagers.includes(identity.username) &&
+    isRestoreManager(policy, identity) &&
     policy.libraries.some(
       (library) =>
         library.id === libraryId &&

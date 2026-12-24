@@ -1,10 +1,10 @@
+import { posix } from 'node:path';
 import {
   decodeCurationCompletion,
   decodeCurationReopen,
   type CurationCompletionRequest,
   type CurationReopenRequest,
   type CurationFailureReason,
-  type MusicEntry,
 } from '@musiclatte/contracts';
 import { ApiError, type SessionService } from '../auth/session-service.js';
 import {
@@ -12,7 +12,7 @@ import {
   rejectMetadataUpstream,
   type MetadataPrincipal,
 } from '../auth/metadata-principal.js';
-import type { MetadataTagSnapshot } from '../metadata/helper-client.js';
+import { checkGonicProjection } from '../metadata/gonic-projection.js';
 import { createCurationClaimService } from './claim-service.js';
 import { curationSnapshot } from './reconciliation.js';
 import { createVerifiedFile, VerifiedFileChanged } from './verified-file.js';
@@ -25,17 +25,6 @@ const fail = (reason: CurationFailureReason, status = 409): never => {
     reason,
   );
 };
-export function verifyRequiredProjection(snapshot: MetadataTagSnapshot, song: MusicEntry) {
-  const normalized = (value: string) => value.normalize('NFC').trim();
-  const actual = curationSnapshot(snapshot);
-  if (!actual.requiredFingerprint) fail('required_fields_missing', 422);
-  if (
-    normalized(song.title) !== actual.title ||
-    !actual.artist.includes(normalized(song.artist ?? ''))
-  )
-    fail('reflection_pending');
-  return actual;
-}
 export function createCurationCompletionService(service: SessionService) {
   const claims = createCurationClaimService(service);
   const { query: q } = claims;
@@ -56,11 +45,8 @@ export function createCurationCompletionService(service: SessionService) {
     }
   }
   function baseline(scope: CurationScope, id: string, body: CurationCompletionRequest) {
-    const own = db
-      .prepare('SELECT * FROM curation_claims WHERE id=? AND actor_key=?')
-      .get(body.claimId, scope.actorKey);
-    if (!own) throw new ApiError(404, 'not_found');
-    if (!occupancy.isLiveClaim(String(own.id))) fail('claim_expired');
+    if (!repo.claims.owned(body.claimId, scope.actorKey)) throw new ApiError(404, 'not_found');
+    if (!repo.claims.isLive(body.claimId)) fail('claim_expired');
     try {
       return claims.assertClaimForMutation(
         scope,
@@ -98,15 +84,6 @@ export function createCurationCompletionService(service: SessionService) {
     }
     return null;
   }
-  function consumeClaim(id: string, trackRef: string) {
-    db.prepare('DELETE FROM curation_claim_items WHERE claim_id=? AND track_ref=?').run(
-      id,
-      trackRef,
-    );
-    db.prepare(
-      'UPDATE curation_claims SET released_at=?,generation=generation+1 WHERE id=? AND NOT EXISTS(SELECT 1 FROM curation_claim_items WHERE claim_id=?)',
-    ).run(config.clock(), id, id);
-  }
   /** Names why a decision about the file was refused. */
   async function refusals<T>(work: () => Promise<T>): Promise<T> {
     try {
@@ -132,7 +109,7 @@ export function createCurationCompletionService(service: SessionService) {
     if (previous) return decodeCurationCompletion(previous);
     if (body.policyVersion !== q.policy().policy.policyVersion) fail('policy_changed');
     const bound = baseline(scope, trackRef, body);
-    if (bound.expected_revision !== body.expectedRevision) fail('revision_conflict');
+    if (bound.expectedRevision !== body.expectedRevision) fail('revision_conflict');
     let failed: string | null = null;
     return refusals(() =>
       decide({
@@ -141,27 +118,28 @@ export function createCurationCompletionService(service: SessionService) {
         trackId,
         trackRef,
         access: 'read',
-        fileIdentity: String(bound.file_identity),
-        bindingRevision: bound.binding_revision,
+        fileIdentity: bound.fileIdentity,
+        bindingRevision: bound.bindingRevision,
         expectedRevision: body.expectedRevision,
         guard(verified) {
           if (!verified) {
-            jobs(String(bound.file_identity), body.expectedRevision, '');
+            jobs(bound.fileIdentity, body.expectedRevision, '');
             return;
           }
           const { file, snapshot } = verified;
           if (body.policyVersion !== q.policy().policy.policyVersion) fail('policy_changed');
           const current = baseline(scope, trackRef, body);
           if (
-            current.expected_revision !== file.fileRevision ||
-            current.binding_revision !== file.bindingRevision
+            current.expectedRevision !== file.fileRevision ||
+            current.bindingRevision !== file.bindingRevision
           )
             fail('revision_conflict');
           failed = jobs(file.fileIdentity, file.fileRevision, snapshot.fullDigest);
         },
         async inspect({ file, snapshot }) {
           if (!snapshot.editable) fail('file_unavailable', 422);
-          if (!curationSnapshot(snapshot).requiredFingerprint) fail('required_fields_missing', 422);
+          const actual = curationSnapshot(snapshot);
+          if (!actual.requiredFingerprint) fail('required_fields_missing', 422);
           let indexed;
           try {
             indexed = await principal.upstream.recentSong(trackId);
@@ -174,7 +152,11 @@ export function createCurationCompletionService(service: SessionService) {
             indexed.path !== file.relativeFileKey
           )
             fail('identity_changed');
-          const actual = verifyRequiredProjection(snapshot, indexed.song);
+          const { mismatched } = checkGonicProjection(snapshot, indexed.song, {
+            fields: ['title', 'artist'],
+            filename: posix.basename(file.relativeFileKey),
+          });
+          if (mismatched.length) fail('reflection_pending');
           if (repo.rowFor(trackRef)!.audio_identity !== actual.audioIdentity)
             fail('identity_changed');
         },
@@ -204,7 +186,7 @@ export function createCurationCompletionService(service: SessionService) {
                   },
                   body.sourceNotes,
                 );
-          consumeClaim(body.claimId, trackRef);
+          repo.claims.consume(body.claimId, trackRef);
           const result = decodeCurationCompletion({
             schemaVersion: 1,
             curation: repo.get(trackRef),
@@ -240,8 +222,8 @@ export function createCurationCompletionService(service: SessionService) {
         bindingRevision: row.binding_revision,
         expectedRevision: body.expectedRevision,
         guard() {
-          const claim = repo.activeClaim(trackRef);
-          if (claim && claim.actor_key !== scope.actorKey) fail('claimed_by_other');
+          const claim = repo.claims.onTrack(trackRef);
+          if (claim && claim.actorKey !== scope.actorKey) fail('claimed_by_other');
         },
         replay() {
           const replay = operation(scope, route, body.operationId, body);
@@ -253,8 +235,8 @@ export function createCurationCompletionService(service: SessionService) {
             reason: body.reason,
             actorRef: scope.actorKey,
           });
-          const claim = repo.activeClaim(trackRef);
-          if (claim) consumeClaim(String(claim.id), trackRef);
+          const claim = repo.claims.onTrack(trackRef);
+          if (claim) repo.claims.consume(claim.id, trackRef);
           const result = decodeCurationReopen({ schemaVersion: 1, curation: repo.get(trackRef) });
           repo.recordOperation(scope.actorKey, route, body.operationId, body, result);
           return result;
@@ -262,5 +244,5 @@ export function createCurationCompletionService(service: SessionService) {
       }),
     );
   }
-  return { completeTrack, reopenTrack, verifyRequiredProjection };
+  return { completeTrack, reopenTrack };
 }

@@ -28,7 +28,7 @@ import { createMetadataJobAuthorizer } from '../auth/metadata-job-authorizer.js'
 import { curationSnapshot } from '../curation/reconciliation.js';
 import { createOrganizationCandidates } from './organization-candidates.js';
 import { rejectMetadataUpstream } from '../auth/metadata-principal.js';
-import { isOrganizationAlbumProjectionPending } from './organization-album-projection.js';
+import { isOrganizationAlbumProjectionPending } from './gonic-projection.js';
 import { createOrganizationSelection } from './organization-selection.js';
 import { createUnorganizedLibrarySelection } from './organization-selection.js';
 import { createOrganizationSelectionRepository } from '../storage/organization-selection-repository.js';

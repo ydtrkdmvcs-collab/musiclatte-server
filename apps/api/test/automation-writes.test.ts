@@ -444,7 +444,7 @@ it('writes original lyrics through the P4 worker after immediate claim release',
         })
       ).statusCode,
     ).toBe(204);
-    expect(c.repository.activeClaim(c.trackRef)).toBeUndefined();
+    expect(c.repository.claims.onTrack(c.trackRef)).toBeNull();
     c.storage.db.connection
       .prepare('UPDATE access_tokens SET revoked_at=?,encrypted_proof=NULL')
       .run(c.clock());

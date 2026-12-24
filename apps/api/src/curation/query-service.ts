@@ -114,13 +114,14 @@ export function createCurationQueryService(service: SessionService) {
         const binding = hash([scope, id, epoch]);
         let after = 0;
         if (query.cursor) {
-          const [payload, mac, extra] = query.cursor.split('.');
+          // The comparison needs equal byte lengths, so only the characters of a real cursor pass.
           if (
-            !payload ||
-            !mac ||
-            extra ||
             query.cursor.length > 2048 ||
-            mac.length !== 43 ||
+            !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(query.cursor)
+          )
+            throw new Error('invalid_cursor');
+          const [payload, mac] = query.cursor.split('.') as [string, string];
+          if (
             !timingSafeEqual(
               Buffer.from(service.sign('curation-history', payload)),
               Buffer.from(mac),
@@ -157,7 +158,7 @@ export function createCurationQueryService(service: SessionService) {
         const payload = Buffer.from(
           JSON.stringify({ binding, sequence: Number(page.at(-1)?.sequence ?? after) }),
         ).toString('base64url');
-        const claim = repository.activeClaim(id);
+        const claim = repository.claims.onTrack(id);
         const track = repository.get(id)!;
         const fileIdentity = repository.rowFor(id)!.file_identity;
         const activeWork = fileIdentity
@@ -171,11 +172,11 @@ export function createCurationQueryService(service: SessionService) {
           coverage: repository.coverage([track.libraryId]),
           activeClaim: claim
             ? {
-                id: String(claim.id),
-                purpose: claim.purpose as NonNullable<CurationDetail['activeClaim']>['purpose'],
-                fields: JSON.parse(String(claim.fields_json)),
-                generation: Number(claim.generation),
-                leaseUntil: Number(claim.lease_until),
+                id: claim.id,
+                purpose: claim.purpose,
+                fields: claim.fields,
+                generation: claim.generation,
+                leaseUntil: claim.leaseUntil,
               }
             : null,
           activeWork,

@@ -1,30 +1,37 @@
 import type { MusicEntry, MetadataField } from '@musiclatte/contracts';
 import type { MetadataTagSnapshot } from './helper-client.js';
-/** Standard gonic v0.22.0 projection; unsupported fields remain file-only evidence. */
+import { posix } from 'node:path';
+import type { ManagementDatabase } from '../storage/database.js';
+import type { createMetadataRepository, MetadataClaim } from '../storage/metadata-repository.js';
+import type { MetadataWork } from './worker.js';
+import type { SubsonicClient } from '../subsonic/client.js';
+import { createLibraryVisibility } from '../subsonic/library-visibility.js';
+import { ExactPathFailure } from '../subsonic/exact-path-lookup.js';
+import { checkGonicProjection, type GonicField } from './gonic-projection.js';
+import { captureMetadataReferences, compareMetadataReferences } from './reference-check.js';
+const gonicFields: readonly GonicField[] = [
+  'title',
+  'artist',
+  'album',
+  'trackNumber',
+  'year',
+  'genre',
+];
+/** Evidence of what gonic shows for a saved edit; unsupported fields remain file-only evidence. */
 export function compareMetadataProjection(
   snapshot: MetadataTagSnapshot,
   song: MusicEntry,
   profile: { filename: string; coverMatches: boolean },
   requiredFields?: readonly MetadataField[],
 ) {
-  const values = snapshot.values;
-  const required = requiredFields ? new Set(requiredFields) : null;
-  const verified: MetadataField[] = [];
-  const mismatched: MetadataField[] = [];
-  const compare = (field: MetadataField, matches: boolean) => {
-    if (!required || required.has(field)) (matches ? verified : mismatched).push(field);
-  };
-  compare('title', song.title === (values.title || profile.filename));
-  const artists = values.artist.length ? values.artist : values.albumArtist;
-  compare('artist', artists.length ? artists.includes(song.artist ?? '') : !song.artist);
-  compare('album', (song.album ?? '') === (values.album ?? ''));
-  compare(
-    'trackNumber',
-    (song.track ?? 0) === (values.trackNumber ? Number.parseInt(values.trackNumber, 10) : 0),
-  );
-  compare('year', (song.year ?? 0) === (values.year ? Number.parseInt(values.year, 10) : 0));
-  compare('genre', values.genre.length ? values.genre.includes(song.genre ?? '') : !song.genre);
-  compare('cover', profile.coverMatches);
+  const asked = (field: MetadataField) => !requiredFields || requiredFields.includes(field);
+  const compared = checkGonicProjection(snapshot, song, {
+    fields: gonicFields.filter(asked),
+    filename: profile.filename,
+  });
+  const verified: MetadataField[] = [...compared.verified];
+  const mismatched: MetadataField[] = [...compared.mismatched];
+  if (asked('cover')) (profile.coverMatches ? verified : mismatched).push('cover');
   return {
     status: mismatched.length ? ('reflection_mismatch' as const) : ('verified' as const),
     fileVerifiedFields: [
@@ -44,14 +51,6 @@ export function compareMetadataProjection(
   };
 }
 
-import { posix } from 'node:path';
-import type { ManagementDatabase } from '../storage/database.js';
-import type { createMetadataRepository, MetadataClaim } from '../storage/metadata-repository.js';
-import type { MetadataWork } from './worker.js';
-import type { SubsonicClient } from '../subsonic/client.js';
-import { createLibraryVisibility } from '../subsonic/library-visibility.js';
-import { ExactPathFailure } from '../subsonic/exact-path-lookup.js';
-import { captureMetadataReferences, compareMetadataReferences } from './reference-check.js';
 export interface MetadataReflectorOptions {
   database: ManagementDatabase;
   repository: ReturnType<typeof createMetadataRepository>;

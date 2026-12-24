@@ -42,6 +42,15 @@ it('serves strict scoped policy/list/detail with independent field filters and n
     expect(detail.statusCode).toBe(200);
     expect(detail.json().history).toHaveLength(1);
     expect(detail.json().nextCursor).toBeTruthy();
+    const [payload, mac] = (detail.json().nextCursor as string).split('.') as [string, string];
+    for (const cursor of [`${payload}.${'가'.repeat(43)}`, `${payload}.${mac}.`, `${payload}.x`]) {
+      const forged = await c.app.inject({
+        url: `/api/v1/tracks/a/curation?cursor=${encodeURIComponent(cursor)}`,
+        headers,
+      });
+      expect(forged.statusCode, cursor).toBe(400);
+      expect(forged.json().error.code).toBe('invalid_request');
+    }
     expect(JSON.stringify(detail.json())).not.toMatch(
       /file_identity|encrypted|proof|absolute|audioIdentity|requiredFingerprint/,
     );

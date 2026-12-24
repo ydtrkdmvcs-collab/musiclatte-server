@@ -1,9 +1,13 @@
 import { metadataErrorCodes, type MetadataErrorCode } from '@musiclatte/contracts';
 import type { createMetadataRepository, MetadataClaim } from '../storage/metadata-repository.js';
 import type { createMetadataFileStore, FileTransactionInput } from './file-store.js';
+import { isUpstreamOutage } from '../subsonic/errors.js';
 import { classifyMetadataRecovery } from './recovery.js';
 /** The file fence is held for one check or one publication, both short. */
 const fileBusyRetryMs = 2_000;
+/** An edit waits this long for gonic to answer again before it ends as failed. */
+const outageRetryMs = 30_000;
+const outageWaitMs = 24 * 60 * 60_000;
 export type MetadataWork = ReturnType<ReturnType<typeof createMetadataRepository>['readWork']>;
 export interface MetadataWorkerOptions {
   repository: ReturnType<typeof createMetadataRepository>;
@@ -135,9 +139,13 @@ export function createMetadataWorker(options: MetadataWorkerOptions) {
         // A lost receipt or any failure after publish authorization must be classified under the OS lock.
         if (['prepared', 'file_saved', 'reflecting'].includes(work.stage)) return true;
         const code = error instanceof Error ? error.message : 'write_failed';
-        if (code === 'file_busy' && !claim.recovering && work.stage === 'preparing') {
-          repo.requeue(claim, fileBusyRetryMs);
-          return true;
+        if (!claim.recovering && work.stage === 'preparing') {
+          if (code === 'file_busy') {
+            repo.requeue(claim, fileBusyRetryMs);
+            return true;
+          }
+          if (isUpstreamOutage(error) && repo.requeue(claim, outageRetryMs, outageWaitMs))
+            return true;
         }
         if (code === 'file_busy' || code === 'worker_interrupted') return true;
         const mapped: MetadataErrorCode = metadataErrorCodes.includes(code as MetadataErrorCode)

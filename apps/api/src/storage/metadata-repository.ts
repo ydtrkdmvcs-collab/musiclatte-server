@@ -13,9 +13,9 @@ import {
 } from '@musiclatte/contracts';
 import type { ManagementDatabase } from './database.js';
 import { decodeMetadataReferences, type MetadataReferences } from '../metadata/reference-check.js';
-import { isOrganizationAlbumProjectionPending } from '../metadata/organization-album-projection.js';
+import { isOrganizationAlbumProjectionPending } from '../metadata/gonic-projection.js';
+import { createCurationClaims } from './curation-claims.js';
 import {
-  claimIsLive,
   createLibraryFileOccupancy,
   metadataInProgress,
   metadataUncertain,
@@ -285,6 +285,7 @@ export function createMetadataRepository({
   const db = database.connection;
   const now = () => integer(clock());
   const occupancy = createLibraryFileOccupancy(db, now);
+  const claims = createCurationClaims(db, now);
   const readItem = (id: string) => db.prepare('SELECT * FROM metadata_items WHERE id=?').get(id);
   const project = (row: Record<string, unknown>) =>
     publicItem(
@@ -393,24 +394,8 @@ export function createMetadataRepository({
       )
         throw new Error('conflict');
       if (input.curationAuthorization) {
-        const auth = input.curationAuthorization;
-        if (
-          !db
-            .prepare(
-              `SELECT 1 FROM curation_claims c JOIN curation_claim_items i ON i.claim_id=c.id WHERE c.id=? AND c.actor_key=? AND c.generation=? AND ${claimIsLive('c')} AND i.file_identity=? AND i.binding_revision=? AND i.expected_revision=?`,
-            )
-            .get(
-              auth.claimId,
-              auth.actorKey,
-              auth.generation,
-              timestamp,
-              timestamp,
-              item.fileIdentity,
-              item.bindingRevision,
-              item.expectedRevision,
-            )
-        )
-          throw new Error('conflict');
+        const { claimId, actorKey, generation } = input.curationAuthorization;
+        if (!claims.holds({ id: claimId, actorKey, generation }, item)) throw new Error('conflict');
       }
       // Session editor requests cannot steal an active automation reservation.
       if (
@@ -580,9 +565,12 @@ export function createMetadataRepository({
         db.prepare('DELETE FROM metadata_file_locks WHERE item_id=?').run(claim.itemId);
       });
     },
-    /** Returns untouched work to the queue; the file was in use before anything was written. */
-    requeue(claim: MetadataClaim, delayMs: number) {
-      database.transaction(() => {
+    /**
+     * Puts back an edit that has not touched its file, to be tried again after the delay. Answers
+     * false, and changes nothing, when the edit was accepted longer than `maxAgeMs` ago.
+     */
+    requeue(claim: MetadataClaim, delayMs: number, maxAgeMs = Infinity): boolean {
+      return database.transaction(() => {
         const row = owned(claim);
         if (
           row.stage !== 'preparing' ||
@@ -592,6 +580,10 @@ export function createMetadataRepository({
         )
           throw new Error('conflict');
         const at = now();
+        const job = db
+          .prepare('SELECT created_at FROM metadata_jobs WHERE id=?')
+          .get(text(row.job_id))!;
+        if (at - integer(job.created_at) > maxAgeMs) return false;
         db.prepare(
           "UPDATE metadata_items SET stage='queued',stage_changed_at=?,next_reflection_at=? WHERE id=?",
         ).run(at, at + delayMs, claim.itemId);
@@ -601,6 +593,7 @@ export function createMetadataRepository({
         // The user may change stars or playlists while the edit waits; the next attempt reads them again.
         db.prepare('DELETE FROM metadata_item_evidence WHERE item_id=?').run(claim.itemId);
         db.prepare('DELETE FROM metadata_file_locks WHERE item_id=?').run(claim.itemId);
+        return true;
       });
     },
     requestReflectionRetry(itemId: string, identityKey: string): MetadataItem {
@@ -668,19 +661,17 @@ export function createMetadataRepository({
           db.prepare(
             'UPDATE metadata_attempts SET finished_at=?,error_code=NULL WHERE item_id=? AND generation=?',
           ).run(timestamp, claim.itemId, claim.generation);
-          // Only this claim's accepted successful job can advance its revision baseline.
-          // External edits and track-ID rebinding never become an implicit approval.
-          if (row.original_track_id === row.current_track_id) {
-            db.prepare(
-              "UPDATE curation_claim_items SET expected_revision=? WHERE file_identity=? AND binding_revision=? AND expected_revision=? AND claim_id IN (SELECT json_extract(result_json,'$.claimId') FROM curation_operations WHERE route='write' AND json_extract(result_json,'$.jobId')=?)",
-            ).run(
-              row.result_revision!,
-              row.file_identity!,
-              row.binding_revision!,
-              row.expected_revision!,
-              row.job_id!,
+          // A changed track ID never becomes an implicit approval.
+          if (row.original_track_id === row.current_track_id)
+            claims.savedByJob(
+              text(row.job_id),
+              {
+                fileIdentity: text(row.file_identity),
+                bindingRevision: integer(row.binding_revision),
+                expectedRevision: text(row.expected_revision),
+              },
+              text(row.result_revision),
             );
-          }
           db.prepare('DELETE FROM metadata_file_locks WHERE item_id=?').run(claim.itemId);
         } else
           db.prepare('UPDATE metadata_items SET error_code=?,stage_changed_at=? WHERE id=?').run(

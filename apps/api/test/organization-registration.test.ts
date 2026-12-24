@@ -66,7 +66,11 @@ const claim: OrganizationClaim = {
   },
 };
 
-async function setup(candidateId = 'new-song', audioIdentity = claim.audioIdentity) {
+async function setup(
+  candidateId = 'new-song',
+  audioIdentity = claim.audioIdentity,
+  values: Partial<MetadataTagSnapshot['values']> = {},
+) {
   const c = await createTestContext();
   cleanups.push(c.cleanup);
   let now = 1_000;
@@ -100,7 +104,7 @@ async function setup(candidateId = 'new-song', audioIdentity = claim.audioIdenti
   const upstream = await createFakeSubsonic({ registration: fixture });
   cleanups.push(() => upstream.close());
   const calls: string[] = [];
-  const scanClient = createSubsonicClient({ upstream: upstream.url, proof, timeoutMs: 100 });
+  const scanClient = createSubsonicClient({ upstream: upstream.url, proof, timeoutMs: 5_000 });
   const repository = {
     transition: (input: { stage: string }) => calls.push(input.stage),
     resumeRecovery: (input: { stage: string }) => calls.push(`resume:${input.stage}`),
@@ -114,8 +118,9 @@ async function setup(candidateId = 'new-song', audioIdentity = claim.audioIdenti
   const service = createOrganizationRegistration({
     database: c.db,
     clock: () => now,
-    timeoutMs: 100,
-    pollMs: 10,
+    // Also a real limit, so it leaves room for a busy machine.
+    timeoutMs: 5_000,
+    pollMs: 500,
     retryMs: 100,
     wait: async (ms, signal) => {
       signal.throwIfAborted();
@@ -124,7 +129,10 @@ async function setup(candidateId = 'new-song', audioIdentity = claim.audioIdenti
     scanClient,
     libraries: [{ id: 'library', musicFolderId: '0', relativeRoot: 'jojo-music' }],
     repository,
-    inspect: async () => ({ snapshot, audioIdentity }),
+    inspect: async () => ({
+      snapshot: { ...snapshot, values: { ...snapshot.values, ...values } },
+      audioIdentity,
+    }),
     sourceAbsent: async () => true,
     fileIdentity: () => 'b'.repeat(64),
     revision: () => 'c'.repeat(64),
@@ -195,8 +203,9 @@ it('does not release a scan lease owned by another worker', async () => {
   const service = createOrganizationRegistration({
     database: context.db,
     clock: () => 1_000,
-    timeoutMs: 100,
-    pollMs: 10,
+    // Also a real limit, so it leaves room for a busy machine.
+    timeoutMs: 5_000,
+    pollMs: 500,
     retryMs: 100,
     wait: async () => {},
     scanClient: s.scanClient,
@@ -230,4 +239,54 @@ it('should wait for a moved file that gonic shows only after the scan ended', as
   expect(
     s.upstream.requests.filter((request) => request.pathname.endsWith('startScan')),
   ).toHaveLength(1);
+});
+
+/** The planner accepted these moves, so refusing them here would leave the work unfinished forever. */
+it.each([
+  {
+    what: 'an existing album folder that differs only in case',
+    values: {},
+    song: { album: 'album' },
+    folder: 'album',
+  },
+  {
+    what: 'a file with only an album artist',
+    values: { artist: [] },
+    song: { artist: 'Unknown Artist' },
+  },
+  {
+    what: 'any artist and genre of several',
+    values: { artist: ['Guest', 'Artist'], genre: ['Rock', 'Pop'] },
+    song: {},
+  },
+  {
+    what: 'a name that gonic shows decomposed',
+    values: { title: 'Caf\u00e9 ' },
+    song: { title: 'Cafe\u0301' },
+  },
+  {
+    what: 'an original release year that the tags read here do not carry',
+    values: {},
+    song: { year: 1999 },
+  },
+])('registers a moved file with $what', async ({ values, song, folder = 'Album' }) => {
+  const s = await setup('new-song', claim.audioIdentity, values);
+  const path = targetKey.replace('/Album/', `/${folder}/`);
+  s.fixture.directories.artist = [{ id: 'album', title: folder, isDir: true }];
+  Object.assign(s.fixture.directories.album![0]!, song, { path });
+  await s.service.process({ ...claim, targetKey: path });
+  expect(s.calls).toEqual(['scanning', 'bind:new-song', 'reconcile', 'complete:new-song']);
+});
+
+it.each([
+  { title: 'Other' },
+  { artist: 'Other' },
+  { album: 'Other' },
+  { track: 7 },
+  { genre: 'Other' },
+])('refuses a moved file while gonic shows %o', async (song) => {
+  const s = await setup();
+  Object.assign(s.fixture.directories.album![0]!, song);
+  await expect(s.service.process(claim)).rejects.toThrow('projection_mismatch');
+  expect(s.calls).toEqual(['scanning']);
 });

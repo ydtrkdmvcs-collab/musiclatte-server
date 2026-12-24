@@ -54,11 +54,13 @@ never implies successful gonic reflection.
 on disk are uncertain, so the item keeps occupying the file and no later work on it is claimed.
 With `file_saved_at` the edit is a finished record that needs attention, like a saved `conflict`:
 restore, a new edit, organization, deletion and re-download may use the file, and each checks the
-current digest itself. `storage/library-file-occupancy.ts` owns this rule and the live-claim
-condition for every caller.
+current digest itself. `storage/library-file-occupancy.ts` owns this rule and
+`storage/curation-claims.ts` the live-claim condition for every caller.
 
 An edit that finds the shared file fence held before it has written a backup returns to `queued`
-and is retried after a short delay (`next_reflection_at` holds the time of the next attempt).
+and is retried after a short delay (`next_reflection_at` holds the time of the next attempt). So
+does an edit that gonic does not answer in that phase: it is retried every 30 seconds and ends as
+`failed` with `write_failed` a day after it was accepted.
 
 The database cannot atomically commit a filesystem rename. Step 04 owns real backup durability,
 candidate validation, OS locking, fsync/replace receipts, and crash recovery. A repository stage
