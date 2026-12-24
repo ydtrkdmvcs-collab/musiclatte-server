@@ -19,7 +19,7 @@ type SongRowProps = Playback & {
   song: MusicEntry;
   canStream: boolean;
   /** Place among the chosen songs. A page without song selection leaves it out. */
-  selectionOrder?: number;
+  selectionOrder?: number | undefined;
   context?: ReactNode;
   actions?: ReactNode;
   layout?: 'list' | 'tile';

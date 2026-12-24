@@ -3,7 +3,6 @@ import { MetadataAction } from '../../metadata/components/MetadataAction';
 import { navigateMusic } from '../../music/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
-import { useMetadataSelectionRebase } from '../../metadata/selection';
 import { IconAction } from '../../design/components/IconAction';
 import { useRefreshFavorites } from '../../favorites/FavoritesProvider';
 import { useInvalidateAccountSummary } from '../../account/AccountSummaryProvider';
@@ -31,6 +30,7 @@ import {
   useSongView,
 } from '../../music/components/SongView';
 import { usePlayer } from '../../player/PlayerProvider';
+import { useListSelection } from '../../selection/list-selection';
 import { useSelection } from '../../selection/SelectionProvider';
 import { SelectionBar } from '../../selection/components/SelectionBar';
 import { FavoriteAction } from '../../favorites/components/FavoriteAction';
@@ -100,7 +100,6 @@ export function MusicPage({
   const player = usePlayer();
   const metadataUI = useMetadataUI();
   const metadata = useMetadataSync();
-  const selection = useSelection();
   const route = useMemo(() => musicRoute(location, base)!, [location, base]);
   const metadataVersion =
     route.kind === 'album' || route.kind === 'artist'
@@ -132,7 +131,7 @@ export function MusicPage({
   const [deletionTarget, setDeletionTarget] = useState<string | null>(null);
   const dismissDeletion = useCallback(() => setDeletionTarget(null), []);
   const refreshFavorites = useRefreshFavorites();
-  const dispatchSelection = selection.dispatch;
+  const { dispatch: dispatchSelection } = useSelection();
   useEffect(() => {
     if (!canDeleteFiles) setDeletionTarget(null);
   }, [canDeleteFiles]);
@@ -308,13 +307,14 @@ export function MusicPage({
               : {}),
           })
         : undefined;
-  const selectionOffset = data?.kind === 'search' ? pageOffset(route.query, 'song') : 0;
-  const pageSelectionItems = selectableSongs.map((song, index) => ({
-    id: song.id,
-    order: selectionOffset + index,
-  }));
+  const selection = useListSelection({
+    scope: selectionKey,
+    songs: selectableSongs,
+    first: data?.kind === 'search' ? pageOffset(route.query, 'song') : 0,
+    reading: { key: location, data, ready: !loading && !error },
+  });
   const selectionBar =
-    selectionKey && (selectableSongs.length > 0 || selection.state.active) ? (
+    selectionKey && (selectableSongs.length > 0 || selection.active) ? (
       <SelectionBar
         locale={locale}
         scopeLabel={
@@ -325,30 +325,14 @@ export function MusicPage({
                 data?.kind === 'folder' ? data.directory.name : '',
               )
         }
-        pageItems={pageSelectionItems}
+        pageItems={selection.pageItems}
         fetcher={fetcher}
         apiOrigin={apiOrigin}
         csrfToken={csrfToken}
         canWrite={canWritePlaylists}
       />
     ) : undefined;
-  useMetadataSelectionRebase({
-    key: location,
-    ...(selectionKey ? { scope: selectionKey } : {}),
-    data,
-    items: pageSelectionItems,
-    ready: !loading && !error,
-  });
-  useEffect(() => {
-    selection.dispatch({
-      type: 'scope',
-      ...(selectionKey ? { key: selectionKey } : {}),
-    });
-    return () => {
-      if (selectionKey) selection.dispatch({ type: 'leave', key: selectionKey });
-    };
-  }, [selection.dispatch, selectionKey]);
-  const songRow = (song: MusicEntry, songs: readonly MusicEntry[], order = 0) => (
+  const songRow = (song: MusicEntry, songs: readonly MusicEntry[]) => (
     <SongRow
       key={song.id}
       song={song}
@@ -358,7 +342,7 @@ export function MusicPage({
       base={base}
       scope={scope}
       canStream={canStream}
-      {...(selectionKey ? { selectionOrder: order } : {})}
+      selectionOrder={selection.orderOf(song)}
       actions={
         <>
           <MetadataAction song={song} />
@@ -582,11 +566,11 @@ export function MusicPage({
             aria-label={copy['music.folderContents']}
             view={songView}
           >
-            {data.directory.child.map((song, index) =>
+            {data.directory.child.map((song) =>
               song.isDir ? (
                 <FolderRow key={song.id} title={song.title} href={link('folder', song.id)} />
               ) : (
-                songRow(song, data.directory.child, index)
+                songRow(song, data.directory.child)
               ),
             )}
           </SongList>
@@ -680,9 +664,7 @@ export function MusicPage({
                 view={kind === 'song' ? songView : 'list'}
               >
                 {kind === 'song'
-                  ? searchItems.song.map((song, index) =>
-                      songRow(song, searchItems.song, offset + index),
-                    )
+                  ? searchItems.song.map((song) => songRow(song, searchItems.song))
                   : searchItems[kind].map((item) => (
                       <FolderRow
                         key={item.id}

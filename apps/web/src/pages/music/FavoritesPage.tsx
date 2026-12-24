@@ -13,8 +13,7 @@ import {
   useSongView,
 } from '../../music/components/SongView';
 import { usePlayer } from '../../player/PlayerProvider';
-import { useSelection } from '../../selection/SelectionProvider';
-import { useMetadataSelectionRebase } from '../../metadata/selection';
+import { useListSelection } from '../../selection/list-selection';
 import { SelectionBar } from '../../selection/components/SelectionBar';
 import { selectionScopeKey } from '../../selection/model';
 import styles from './FavoritesPage.module.css';
@@ -41,30 +40,25 @@ export function FavoritesPage({
 }) {
   const { store, state } = useFavorites();
   const player = usePlayer();
-  const selection = useSelection();
   const copy = messages[locale];
   const [view, setView] = useSongView();
-  const selectionKey = selectionScopeKey({ kind: 'favorites' });
   const source = 'favorites:songs';
-  useMetadataSelectionRebase({
-    key: source,
-    scope: selectionKey,
-    data: state.songs,
-    items: state.songs.map((song, order) => ({ id: song.id, order })),
-    ready: state.loaded && !state.loading && !state.error,
+  const selection = useListSelection({
+    scope: selectionScopeKey({ kind: 'favorites' }),
+    songs: state.songs,
+    reading: {
+      key: source,
+      data: state.songs,
+      ready: state.loaded && !state.loading && !state.error,
+    },
   });
 
-  useEffect(() => {
-    selection.dispatch({ type: 'scope', key: selectionKey });
-    return () => selection.dispatch({ type: 'leave', key: selectionKey });
-  }, [selection.dispatch, selectionKey]);
-
   const selectionBar =
-    state.songs.length > 0 || selection.state.active ? (
+    state.songs.length > 0 || selection.active ? (
       <SelectionBar
         locale={locale}
         scopeLabel={copy['selection.scope.favorites']}
-        pageItems={state.songs.map((song, order) => ({ id: song.id, order }))}
+        pageItems={selection.pageItems}
         fetcher={fetcher}
         apiOrigin={apiOrigin}
         csrfToken={csrfToken}
@@ -135,7 +129,7 @@ export function FavoritesPage({
             <span className={styles.count}>{formatCount(state.songs.length, locale)}</span>
           </SongViewHeading>
           <SongList className={styles.list} aria-label={copy['favorites.songs']} view={view}>
-            {state.songs.map((song, position) => (
+            {state.songs.map((song) => (
               <SongRow
                 key={song.id}
                 layout={songLayout(view)}
@@ -145,7 +139,7 @@ export function FavoritesPage({
                 base={base}
                 source={source}
                 canStream={canStream}
-                selectionOrder={position}
+                selectionOrder={selection.orderOf(song)}
                 actions={
                   <>
                     <MetadataAction song={song} />

@@ -75,6 +75,17 @@ function createTestContext() {
         schemaVersion: 1,
         result: { song: sourceSongs, artist: [], album: [] },
       });
+    if (url.pathname.endsWith('/music/folders'))
+      return Response.json({ schemaVersion: 1, folders: [{ id: 'library', name: 'Library' }] });
+    if (url.pathname.endsWith('/music/folders/mixed'))
+      return Response.json({
+        schemaVersion: 1,
+        directory: {
+          id: 'mixed',
+          name: 'Mixed',
+          child: [{ id: 'sub', title: 'Subfolder', isDir: true }, ...sourceSongs],
+        },
+      });
     if (url.pathname === '/api/v1/playlists' && method === 'GET')
       return Response.json({ schemaVersion: 1, playlists: [target, locked] });
     if (url.pathname === '/api/v1/account/summary' && method === 'GET')
@@ -128,9 +139,9 @@ function createTestContext() {
   };
 }
 
-function makeSUT(context = createTestContext()) {
+function makeSUT(context = createTestContext(), path = '/music/search?q=fixture') {
   localStorage.setItem('musiclatte.locale', 'en');
-  window.history.replaceState(null, '', '/music/search?q=fixture');
+  window.history.replaceState(null, '', path);
   const audio = {
     src: '',
     currentTime: 0,
@@ -191,6 +202,20 @@ describe('playlist add UI', () => {
       songIds: ['song-a', 'song-b'],
     });
     expect(screen.queryByRole('status', { name: /selected/i })).toBeNull();
+  });
+
+  /** Subfolders share the list with the songs but are never part of the selection. */
+  it('should keep the order on screen when a song is chosen again below a subfolder', async () => {
+    const { user, context } = makeSUT(undefined, '/music/folders/mixed');
+    await user.click(await screen.findByRole('button', { name: 'Select songs' }));
+    await user.click(screen.getByRole('button', { name: 'Select this page' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Deselect First song' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select First song' }));
+    await user.click(screen.getByRole('button', { name: 'Add to playlist' }));
+    await user.click(await screen.findByRole('button', { name: /Road trip/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const append = context.calls.find((call) => call.method === 'PATCH')!;
+    expect(append.body.songIds).toEqual(['song-a', 'song-b']);
   });
 
   /** Creating a target first reuses the playlist form and appends only after empty creation succeeds. */

@@ -23,7 +23,7 @@ import { usePlayer } from '../../player/PlayerProvider';
 import { createRecentClient } from '../../recent/client';
 import { appendRecent, localDateRange } from '../../recent/model';
 import { SelectionBar } from '../../selection/components/SelectionBar';
-import { useSelection } from '../../selection/SelectionProvider';
+import { useListSelection } from '../../selection/list-selection';
 import { selectionScopeKey } from '../../selection/model';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
 import { useSongChanges } from '../../metadata/song-freshness';
@@ -33,6 +33,11 @@ import { MusicSectionNav, type MusicSectionAvailability } from './MusicSectionNa
 
 /** Reading the list again does not make it another list; a line also has its song and position. */
 const source = 'recent';
+
+const selectionScope = ({ filter, asOf }: RecentDownloadResponse) =>
+  selectionScopeKey({ kind: 'recent', ...filter, asOf });
+const readySongs = (data?: RecentDownloadResponse) =>
+  data?.items.flatMap((item) => (item.state === 'ready' ? [item.song] : [])) ?? [];
 
 type RequestKind = 'initial' | 'refresh' | 'period' | 'more' | 'metadata';
 export function RecentDownloadsPage({
@@ -63,16 +68,16 @@ export function RecentDownloadsPage({
   const player = usePlayer();
   const metadata = useMetadataSync();
   const changesRead = useRef(0);
-  const selection = useSelection();
   const client = useMemo(() => createRecentClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const [data, setData] = useState<RecentDownloadResponse>();
+  const songs = readySongs(data);
+  const selection = useListSelection({ scope: data && selectionScope(data), songs });
   const dataRef = useRef(data);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiErrorCode>();
   const [hasNew, setHasNew] = useState(false);
   const active = useRef<AbortController | undefined>(undefined);
   const probe = useRef<AbortController | undefined>(undefined);
-  const scope = useRef<string | undefined>(undefined);
   const range = useRef<RecentDownloadFilter | undefined>(undefined);
   const failedRequest = useRef<{ kind: RequestKind; filter?: RecentDownloadFilter }>({
     kind: 'initial',
@@ -116,38 +121,21 @@ export function RecentDownloadsPage({
           next = appendRecent(next, more);
         }
       }
-      const key = selectionScopeKey({ kind: 'recent', ...next.filter, asOf: next.asOf });
-      if (kind === 'period' || !scope.current) selection.dispatch({ type: 'scope', key });
-      else
-        selection.dispatch({
-          type: 'rebase',
-          key,
-          order: next.items
-            .flatMap((item) => (item.state === 'ready' ? [item.song] : []))
-            .map((song, order) => ({ id: song.id, order })),
-        });
-      // A formerly ready item that is now explicitly unavailable cannot be submitted.
-      const unavailableIds =
-        previous?.items.flatMap((old) =>
-          old.state === 'ready' &&
-          next.items.some((item) => item.eventId === old.eventId && item.state !== 'ready')
-            ? [old.song.id]
+      if (previous && kind !== 'period') {
+        const listed = readySongs(next);
+        const ids = new Set(listed.map((song) => song.id));
+        const states = new Map(next.items.map((item) => [item.eventId, item.state]));
+        // More pages and a refresh may leave a download out, so only a line that is now shown as
+        // unavailable loses its song. A reading after a change of songs covers every loaded line.
+        const gone = previous.items.flatMap((item) =>
+          item.state === 'ready' &&
+          ((states.get(item.eventId) ?? 'ready') !== 'ready' ||
+            (kind === 'metadata' && !ids.has(item.song.id)))
+            ? [item.song.id]
             : [],
-        ) ?? [];
-      if (unavailableIds.length)
-        selection.dispatch({ type: 'remove-applied', ids: unavailableIds });
-      if (kind === 'metadata' && previous) {
-        const ids = new Set(
-          next.items.flatMap((item) => (item.state === 'ready' ? [item.song.id] : [])),
         );
-        selection.dispatch({
-          type: 'remove-applied',
-          ids: previous.items.flatMap((item) =>
-            item.state === 'ready' && !ids.has(item.song.id) ? [item.song.id] : [],
-          ),
-        });
+        selection.continueAs(selectionScope(next), listed, gone);
       }
-      scope.current = key;
       if (kind === 'period') range.current = filter;
       dataRef.current = next;
       setData(next);
@@ -168,9 +156,9 @@ export function RecentDownloadsPage({
     headingTarget.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
-    if (selection.state.active)
+    if (selection.active)
       pageTarget.current?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus();
-  }, [selection.state.active]);
+  }, [selection.active]);
   useEffect(() => {
     live.current = true;
     void requestRef.current('initial');
@@ -205,9 +193,8 @@ export function RecentDownloadsPage({
       probe.current = undefined;
       window.clearInterval(timer);
       window.removeEventListener('focus', check);
-      if (scope.current) selection.dispatch({ type: 'leave', key: scope.current });
     };
-  }, [client, selection.dispatch, metadata.client]);
+  }, [client, metadata.client]);
   useEffect(() => {
     if (!unavailable && !dataRef.current) void requestRef.current('initial');
   }, [unavailable]);
@@ -215,7 +202,6 @@ export function RecentDownloadsPage({
     if (failedRequest.current.kind === 'more')
       moreTarget.current?.scrollIntoView?.({ block: 'end' });
   }, [data]);
-  const songs = data?.items.flatMap((item) => (item.state === 'ready' ? [item.song] : [])) ?? [];
   const changes = useSongChanges(songs.map((song) => song.id));
   useEffect(() => {
     // A change that arrives while the list is being read waits for that reading to end.
@@ -229,11 +215,11 @@ export function RecentDownloadsPage({
     );
   const blocked = error === 'forbidden' || error === 'not_found';
   const selectionBar =
-    !blocked && (songs.length > 0 || selection.state.active) ? (
+    !blocked && (songs.length > 0 || selection.active) ? (
       <SelectionBar
         locale={locale}
         scopeLabel={copy['recent.selection']}
-        pageItems={songs.map((song, order) => ({ id: song.id, order }))}
+        pageItems={selection.pageItems}
         fetcher={fetcher}
         apiOrigin={apiOrigin}
         csrfToken={csrfToken}
@@ -373,7 +359,7 @@ export function RecentDownloadsPage({
                   position={position}
                   source={source}
                   canStream={canStream}
-                  selectionOrder={position}
+                  selectionOrder={selection.orderOf(song)}
                   context={
                     <time className={styles.date} dateTime={item.downloadCompletedAt}>
                       {date(item.downloadCompletedAt)}

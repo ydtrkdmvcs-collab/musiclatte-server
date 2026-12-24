@@ -50,6 +50,23 @@ describe('route-scoped song selection', () => {
   });
 });
 
+/** Playlists may hold a song twice; it is chosen once, at its first line. */
+it('should place a repeated song at its first line when the order changes', () => {
+  const state = {
+    scopeKey: 'old',
+    active: true,
+    items: [
+      { id: 'b', order: 0 },
+      { id: 'a', order: 1 },
+    ],
+  };
+  const order = ['a', 'b', 'a'].map((id, order) => ({ id, order }));
+  expect(selectionReducer(state, { type: 'rebase', key: 'new', order }).items).toEqual([
+    { id: 'a', order: 0 },
+    { id: 'b', order: 1 },
+  ]);
+});
+
 describe('playlist append batching', () => {
   /** UTF-8 JSON bytes, including the operation envelope, determine the exact batch boundary. */
   it('should split by encoded request bytes instead of item count', () => {

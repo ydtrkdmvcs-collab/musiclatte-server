@@ -21,13 +21,12 @@ import { moveOccurrenceOrder } from '../../playlists/occurrences';
 import { newPlaylistOperationId } from '../../playlists/operation-id';
 import { playlistHref } from '../../playlists/routes';
 import { usePlayer } from '../../player/PlayerProvider';
-import { useSelection } from '../../selection/SelectionProvider';
+import { useListSelection } from '../../selection/list-selection';
 import { SelectionBar } from '../../selection/components/SelectionBar';
 import { selectionScopeKey } from '../../selection/model';
 import { FavoriteAction } from '../../favorites/components/FavoriteAction';
 import { useMetadataSync } from '../../metadata/MetadataSyncProvider';
 import { useSongChanges } from '../../metadata/song-freshness';
-import { useMetadataSelectionRebase } from '../../metadata/selection';
 import styles from './Playlist.module.css';
 import { useInvalidateAccountSummary } from '../../account/AccountSummaryProvider';
 
@@ -35,6 +34,11 @@ function songCountLabel(count: number, locale: Locale) {
   const key = count === 1 ? 'playlists.songCount.one' : 'playlists.songCount.many';
   return messages[locale][key].replace('{count}', formatCount(count, locale));
 }
+
+const selectionScope = ({ id, revision }: PlaylistDetail) =>
+  selectionScopeKey({ kind: 'playlist', id, revision });
+
+const listedSongs = ({ entries }: PlaylistDetail) => entries.map((entry) => entry.song);
 
 export function PlaylistDetailPage({
   id,
@@ -60,7 +64,6 @@ export function PlaylistDetailPage({
   const [songView, setSongView] = useSongView();
   const player = usePlayer();
   const metadata = useMetadataSync();
-  const selection = useSelection();
   const client = useMemo(() => createPlaylistClient({ fetcher, apiOrigin }), [fetcher, apiOrigin]);
   const invalidateAccountSummary = useInvalidateAccountSummary();
   const [attempt, retry] = useState(0);
@@ -120,34 +123,13 @@ export function PlaylistDetailPage({
   const loading = state.key !== id || state.loading;
   // Not the revision: it changes when a song moves, and the line that plays stays the same.
   const source = playlist ? `playlist:${playlist.id}` : '';
-  const songs = playlist?.entries.map((entry) => entry.song) ?? [];
+  const songs = playlist ? listedSongs(playlist) : [];
   const canManage = Boolean(playlist?.editable && canWrite);
-  const selectionKey = playlist
-    ? selectionScopeKey({ kind: 'playlist', id: playlist.id, revision: playlist.revision })
-    : undefined;
-  useMetadataSelectionRebase({
-    key: `playlist:${id}`,
-    ...(selectionKey ? { scope: selectionKey } : {}),
-    data: playlist,
-    items: songs.map((song, order) => ({ id: song.id, order })),
-    ready: !loading && !error,
+  const selection = useListSelection({
+    scope: playlist && selectionScope(playlist),
+    songs,
+    reading: { key: `playlist:${id}`, data: playlist, ready: !loading && !error },
   });
-  const lastSelectionScope = useRef(selectionKey);
-  if (selectionKey) lastSelectionScope.current = selectionKey;
-
-  useEffect(() => {
-    selection.dispatch({
-      type: 'scope',
-      ...(selectionKey ? { key: selectionKey } : {}),
-    });
-  }, [selection.dispatch, selectionKey]);
-  useEffect(
-    () => () => {
-      if (lastSelectionScope.current)
-        selection.dispatch({ type: 'leave', key: lastSelectionScope.current });
-    },
-    [selection.dispatch],
-  );
 
   useEffect(() => {
     document.title = `${playlist?.name ?? copy['playlists.title']} · Musiclatte`;
@@ -209,14 +191,7 @@ export function PlaylistDetailPage({
             )
           : await client.reorder(playlist.id, playlist.revision, order!, options);
       setState({ key: id, playlist: result.playlist, loading: false });
-      selection.dispatch({
-        type: 'rebase',
-        key: selectionScopeKey({
-          kind: 'playlist',
-          id: result.playlist.id,
-          revision: result.playlist.revision,
-        }),
-      });
+      selection.continueAs(selectionScope(result.playlist), listedSongs(result.playlist));
       setFocusRequest({ kind, songId: entry.song.id, position: destination });
     } catch (error) {
       if (error instanceof PlaylistMutationError) {
@@ -321,10 +296,7 @@ export function PlaylistDetailPage({
             <SelectionBar
               locale={locale}
               scopeLabel={copy['selection.scope.playlist'].replace('{name}', playlist.name)}
-              pageItems={playlist.entries.map((entry) => ({
-                id: entry.song.id,
-                order: entry.position,
-              }))}
+              pageItems={selection.pageItems}
               fetcher={fetcher}
               apiOrigin={apiOrigin}
               csrfToken={csrfToken}
@@ -332,14 +304,7 @@ export function PlaylistDetailPage({
               onPlaylistUpdated={(updated) => {
                 if (updated.id !== playlist.id) return;
                 setState({ key: id, playlist: updated, loading: false });
-                selection.dispatch({
-                  type: 'rebase',
-                  key: selectionScopeKey({
-                    kind: 'playlist',
-                    id: updated.id,
-                    revision: updated.revision,
-                  }),
-                });
+                selection.continueAs(selectionScope(updated), listedSongs(updated));
               }}
             />
           )}
@@ -405,7 +370,7 @@ export function PlaylistDetailPage({
                     position={entry.position}
                     source={source}
                     canStream={canStream}
-                    selectionOrder={entry.position}
+                    selectionOrder={selection.orderOf(entry.song)}
                     actions={
                       <>
                         <MetadataAction song={entry.song} />

@@ -38,11 +38,12 @@ export function SelectionBar({
   const [picker, setPicker] = useState(false);
   const ui = useMetadataUI();
   const sync = useMetadataSync();
-  const [bulk, setBulk] = useState(false);
-  const closeBulk = useCallback(() => setBulk(false), []);
+  /** The songs of the open edit, in the order they had when it was opened. */
+  const [bulk, setBulk] = useState<readonly string[]>();
+  const closeBulk = useCallback(() => setBulk(undefined), []);
   // An outage only postpones saving, so an open edit stays.
   const keepsEdit = ui.canEdit || ui.editUnavailable === true;
-  const selectionKey = JSON.stringify([state.scopeKey, state.items]);
+  const selectionKey = JSON.stringify([state.scopeKey, state.items.map((item) => item.id).sort()]);
   useEffect(closeBulk, [selectionKey, keepsEdit, sync.client, closeBulk]);
   const occurrenceCount = Math.max(
     state.items.length,
@@ -82,7 +83,7 @@ export function SelectionBar({
             <Action
               variant="secondary"
               disabled={!state.items.length || state.items.length > 64}
-              onClick={() => setBulk(true)}
+              onClick={() => setBulk(state.items.map((item) => item.id))}
             >
               {copy['metadata.bulkEditor']}
             </Action>
@@ -97,7 +98,7 @@ export function SelectionBar({
       )}
       {bulk && keepsEdit && sync.client && (
         <BulkMetadataEditor
-          ids={state.items.map((item) => item.id)}
+          ids={bulk}
           occurrenceCount={occurrenceCount}
           fields={ui.bulkFields ?? []}
           unavailable={!ui.canEdit}

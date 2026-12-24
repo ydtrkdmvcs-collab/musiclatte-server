@@ -330,6 +330,61 @@ it('should keep the bulk editor through an outage and close it without permissio
   }
 });
 
+/** A list that is read again may renumber the chosen songs, but the edit is about the songs. */
+it('should keep the bulk editor when only the order of the chosen songs changes', async () => {
+  const { act, render, screen, fireEvent, cleanup } = await import('@testing-library/react');
+  const { vi } = await import('vitest');
+  const ui = await import('../src/metadata/MetadataUIProvider');
+  const sync = await import('../src/metadata/MetadataSyncProvider');
+  const { SelectionProvider, useSelection } = await import('../src/selection/SelectionProvider');
+  const { SelectionBar } = await import('../src/selection/components/SelectionBar');
+  vi.spyOn(ui, 'useMetadataUI').mockReturnValue({
+    canEdit: true,
+    bulkFields: ['album'],
+    accept: () => {},
+  } as never);
+  const read = vi.fn(() => new Promise(() => {}));
+  vi.spyOn(sync, 'useMetadataSync').mockReturnValue({ client: { read } } as never);
+  let dispatch!: ReturnType<typeof useSelection>['dispatch'];
+  const Selection = () => {
+    dispatch = useSelection().dispatch;
+    return null;
+  };
+  const items = (...ids: string[]) => ids.map((id, order) => ({ id, order }));
+  try {
+    render(
+      <SelectionProvider>
+        <Selection />
+        <SelectionBar
+          locale="en"
+          scopeLabel="Loaded songs"
+          pageItems={items('A', 'B')}
+          fetcher={fetch}
+          apiOrigin=""
+          csrfToken="synthetic"
+          canWrite={false}
+        />
+      </SelectionProvider>,
+    );
+    act(() => dispatch({ type: 'scope', key: 'list' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select songs' }));
+    fireEvent.click(screen.getByRole('button', { name: /Select.*page|Select loaded/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit shared music information' }));
+    const dialog = screen.getByRole('dialog');
+    expect(read).toHaveBeenCalledTimes(1);
+
+    act(() => dispatch({ type: 'rebase', key: 'list', order: items('new', 'B', 'A') }));
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    act(() => dispatch({ type: 'remove-applied', ids: ['B'] }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+  }
+});
+
 /** A retry rereads only unsaved failures and requires review before a new operation is submitted. */
 it('should retry only the failed item with its fresh revision after review', async () => {
   const modules = import.meta.glob('../src/metadata/components/MetadataRetry.tsx');

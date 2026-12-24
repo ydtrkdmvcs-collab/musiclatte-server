@@ -46,7 +46,7 @@ export function selectionReducer(state: SelectionState, action: SelectionAction)
       return state.scopeKey === action.key ? initialSelectionState : state;
     case 'rebase': {
       if (!action.order) return { ...state, scopeKey: action.key };
-      const positions = new Map(action.order.map((item) => [item.id, item.order]));
+      const positions = new Map(normalized(action.order).map((item) => [item.id, item.order]));
       const end = action.order.reduce((end, item) => Math.max(end, item.order + 1), 0);
       return {
         ...state,

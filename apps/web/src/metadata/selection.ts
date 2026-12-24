@@ -3,7 +3,10 @@ import { useSelection } from '../selection/SelectionProvider';
 import type { SelectionItem } from '../selection/model';
 import { useMetadataSync } from './MetadataSyncProvider';
 
-/** Only a refreshed loaded page can remove a previously loaded selection; pagination cannot. */
+/**
+ * Keeps the selection in the order of a list that is read or changed again. Only a reading after a
+ * song changed also removes the songs that the page lost; pagination changes nothing.
+ */
 export function useMetadataSelectionRebase({
   key,
   scope,
@@ -31,8 +34,17 @@ export function useMetadataSelectionRebase({
     | undefined
   >(undefined);
   useEffect(() => {
-    if (!ready || !scope || !data) return;
+    if (!scope || !data) return;
     const before = previous.current;
+    if (!ready) {
+      // The page could not be read again. It can still change its list, and which songs it lost is
+      // left to the next reading.
+      if (before?.key !== key || before.scope !== scope || before.data === data) return;
+      previous.current = { ...before, data };
+      if (selection.state.scopeKey === scope)
+        selection.dispatch({ type: 'rebase', key: scope, order: items });
+      return;
+    }
     if (before?.data === data && before.key === key && before.client === metadata.client) return;
     previous.current = {
       key,
@@ -46,12 +58,14 @@ export function useMetadataSelectionRebase({
       !before ||
       before.key !== key ||
       before.client !== metadata.client ||
-      before.version === metadata.state.version ||
       selection.state.scopeKey !== before.scope
     )
       return;
+    const songsChanged = before.version !== metadata.state.version;
+    if (!songsChanged && before.scope !== scope) return;
     const currentIds = new Set(items.map((item) => item.id));
     selection.dispatch({ type: 'rebase', key: scope, order: items });
+    if (!songsChanged) return;
     selection.dispatch({
       type: 'remove-applied',
       ids: before.items.filter((item) => !currentIds.has(item.id)).map((item) => item.id),
