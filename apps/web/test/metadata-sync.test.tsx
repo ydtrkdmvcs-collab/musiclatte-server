@@ -424,6 +424,57 @@ describe('organization state batch store', () => {
     expect(calls).toBe(2);
   });
 
+  /** The features of an account arrive after its first screen is already open. */
+  it.each([
+    ['before', false],
+    ['after', true],
+  ])(
+    'should read organization states when metadata is enabled %s the first read',
+    async (_, read) => {
+      let calls = 0;
+      const fetcher: typeof fetch = async (input) => {
+        if (String(input).includes('/metadata-changes'))
+          return Response.json({ ...page, changes: [] });
+        calls++;
+        return Response.json({
+          schemaVersion: 1,
+          capturedAt: calls,
+          items: [
+            {
+              target: { kind: 'track', trackId: 'one' },
+              state: calls === 1 ? 'needs_organization' : 'organized',
+              reason: calls === 1 ? 'path_metadata_changed' : 'verified',
+              stage: 'succeeded',
+              changedAt: calls,
+            },
+          ],
+        });
+      };
+      const tree = (enabled: boolean) => (
+        <MetadataSyncProvider
+          scope="account"
+          enabled={enabled}
+          fetcher={fetcher}
+          apiOrigin=""
+          csrfToken="synthetic-csrf"
+        >
+          <OrganizationProbe trackId="one" />
+        </MetadataSyncProvider>
+      );
+      const view = render(tree(false));
+      if (read) await tick();
+      view.rerender(tree(true));
+      await tick();
+      expect(screen.getByTestId('organization-state').textContent).toBe(
+        'needs_organization:path_metadata_changed',
+      );
+      // The store is still alive: it reads again once the answer is stale.
+      await tick(30_000);
+      await tick(1);
+      expect(screen.getByTestId('organization-state').textContent).toBe('organized:verified');
+    },
+  );
+
   /** Metadata completion invalidates status and trusts the subsequent server freshness projection. */
   it('should re-read organization state after metadata completion without assuming organized', async () => {
     let published = false;
@@ -1019,6 +1070,86 @@ describe('the playing line of a list whose song moves', () => {
     expect(marks()).toEqual(['Pause Before']);
   });
 });
+
+/** Features arrive after the app is mounted, and the organization marks must survive that. */
+it.each(['/music/history', '/music/top', '/music/favorites'])(
+  'should show the organization state of the songs on %s',
+  async (path) => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    window.history.replaceState(null, '', path);
+    const available = { supported: true, permission: 'allowed', availability: 'available' };
+    const answer = (route: string): object | undefined => {
+      if (route.endsWith('/session'))
+        return {
+          authScheme: 'cookie',
+          username: 'demo-user',
+          expiresAt: Date.now() + 3_600_000,
+          csrfToken: 'synthetic-csrf',
+        };
+      if (route.endsWith('/capabilities'))
+        return {
+          instanceId: 'instance',
+          revision: 'policy',
+          features: Object.fromEntries(
+            [
+              'music.browse',
+              'favorites.songs',
+              'listening.history',
+              'metadata.write',
+              'metadata.lyrics.write',
+            ].map((feature) => [
+              feature,
+              { ...available, formats: ['mp3'], fields: ['title', 'lyrics'] },
+            ]),
+          ),
+        };
+      if (route.endsWith('/favorites/songs')) return { songs: [song] };
+      if (route.endsWith('/listening/history'))
+        return {
+          source: 'web',
+          asOf: '2026-09-09T00:04:00Z',
+          items: [{ id: 'event', songId: 'one', qualifiedAt: '2026-09-09T00:03:00Z', song }],
+          nextCursor: null,
+        };
+      if (route.endsWith('/listening/top-songs'))
+        return {
+          source: 'web',
+          asOf: '2026-09-09T00:04:00Z',
+          items: [{ songId: 'one', count: 3, lastQualifiedAt: '2026-09-09T00:03:00Z', song }],
+          nextCursor: null,
+        };
+      if (route.endsWith('/metadata-changes')) return { ...page, changes: [] };
+      if (route.endsWith('/metadata-organization/statuses'))
+        return {
+          capturedAt: 1,
+          items: [
+            {
+              target: { kind: 'track', trackId: 'one' },
+              state: 'organized',
+              reason: 'verified',
+              stage: 'succeeded',
+              changedAt: 1,
+            },
+          ],
+        };
+      return undefined;
+    };
+    const fetcher: typeof fetch = async (input) => {
+      const body = answer(new URL(String(input), 'http://localhost').pathname);
+      return body
+        ? Response.json({ schemaVersion: 1, ...body })
+        : Response.json({ code: 'not_found' }, { status: 404 });
+    };
+    render(<Router fetcher={fetcher} audioFactory={() => new AudioFixture()} />);
+    await tick();
+    await tick();
+    await tick();
+    const marks = [...document.querySelectorAll('[data-organization-state]')];
+    expect(marks.map((mark) => mark.getAttribute('data-organization-state'))).toEqual([
+      'organized',
+    ]);
+  },
+);
 
 /** New scoped consumers can read during their effect before the parent passive effect resumes. */
 it('should read history after capability discovery replaces the metadata scope', async () => {

@@ -99,12 +99,13 @@ export function MetadataSyncProvider({
     window.addEventListener('offline', connectivity);
     return () => {
       store.stop();
-      organizationStore.dispose();
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('online', connectivity);
       window.removeEventListener('offline', connectivity);
     };
   }, [store, organizationStore, enabled]);
+  // Apart from the effect above: a disposed store stays dead, and this one outlives `enabled`.
+  useEffect(() => () => organizationStore.dispose(), [organizationStore]);
   const wasAvailable = useRef(available);
   useEffect(() => {
     if (!wasAvailable.current && available) {
