@@ -105,11 +105,13 @@ async function setup(
   const upstream = await createFakeSubsonic({ registration: fixture });
   cleanups.push(() => upstream.close());
   const calls: string[] = [];
+  const bound: unknown[] = [];
   const scanClient = createSubsonicClient({ upstream: upstream.url, proof, timeoutMs: 5_000 });
   const repository = {
     transition: (input: { stage: string }) => calls.push(input.stage),
     resumeRecovery: (input: { stage: string }) => calls.push(`resume:${input.stage}`),
-    rebindCurrent: (input: { newTrackId: string }) => {
+    rebindCurrent: (input: { newTrackId: string; albumId?: string; artistId?: string }) => {
+      bound.push({ albumId: input.albumId, artistId: input.artistId });
       calls.push(`bind:${input.newTrackId}`);
       return { trackRef: 'track-ref' };
     },
@@ -139,7 +141,7 @@ async function setup(
     revision: () => 'c'.repeat(64),
     reconcile: (_trackRef, _snapshot, _revision) => calls.push('reconcile'),
   });
-  return { c, calls, fixture, upstream, scanClient, repository, service };
+  return { c, calls, bound, fixture, upstream, scanClient, repository, service };
 }
 
 it.each([
@@ -156,6 +158,13 @@ it.each([
     ).toHaveLength(1);
   },
 );
+
+it('hands over the album and artist that show the song at its new place', async () => {
+  const s = await setup();
+  Object.assign(s.fixture.directories!.album![0]!, { albumId: 'al-new', artistId: 'ar-new' });
+  await s.service.process(claim);
+  expect(s.bound).toEqual([{ albumId: 'al-new', artistId: 'ar-new' }]);
+});
 
 it('reuses an already-visible exact path during gonic recovery without another full scan', async () => {
   const s = await setup();

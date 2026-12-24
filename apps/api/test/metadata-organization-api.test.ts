@@ -2149,7 +2149,7 @@ describe('metadata organization PAT API', () => {
       "UPDATE metadata_items SET current_track_id='replacement-track',stage='reflecting',reflected_at=NULL,error_code='reflection_mismatch' WHERE id='completed-item'",
     ).run();
     db.prepare(
-      "INSERT INTO metadata_changes(item_id,media_link_id,identity_key,library_id,old_revision,new_revision,related_ids_json,cover_generation,changed_fields_json,reflection_result,created_at) VALUES('completed-item',?,?, 'music','before','after','{\"trackIds\":[\"replacement-track\"],\"albumIds\":[],\"artistIds\":[],\"coverIds\":[]}','cover-generation','[\"title\"]','reflection_mismatch',?)",
+      'INSERT INTO metadata_changes(item_id,media_link_id,identity_key,library_id,old_revision,new_revision,related_ids_json,cover_generation,changed_fields_json,reflection_result,created_at) VALUES(\'completed-item\',?,?, \'music\',\'before\',\'after\',\'{"trackIds":["replacement-track"],"albumIds":["old-album"],"artistIds":["artist"],"coverIds":[]}\',\'cover-generation\',\'["title"]\',\'reflection_mismatch\',?)',
     ).run(mediaLinkId, identityKey, recentNow);
     db.prepare(
       "INSERT INTO media_links(id,library_id,relative_file_key,gonic_song_id,revision,availability,created_at,validated_at) VALUES('other-media','music','imports/other.mp3','other-track',1,'available',?,?)",
@@ -2196,6 +2196,8 @@ describe('metadata organization PAT API', () => {
       ...registration,
       newTrackId: replacementSong.id,
       targetFileIdentity: 'c'.repeat(64),
+      albumId: 'new-album',
+      artistId: 'artist',
     });
     replacementSong.path = targetKey;
     const pending = await s.app.inject({
@@ -2222,7 +2224,12 @@ describe('metadata organization PAT API', () => {
       headers: browserSessionHeaders,
     });
     expect(decodeMetadataChanges(verified.json()).changes).toMatchObject([
-      { identityResolution: 'replacement_verified', reflection: 'reflection_mismatch' },
+      {
+        identityResolution: 'replacement_verified',
+        reflection: 'reflection_mismatch',
+        // An open page of either album has to read its songs again.
+        relatedIds: { albumIds: ['old-album', 'new-album'], artistIds: ['artist'] },
+      },
     ]);
     expect(Number(verified.json().changes[0].sequence)).toBeGreaterThan(
       Number(pending.json().changes[0].sequence),

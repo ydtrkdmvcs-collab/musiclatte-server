@@ -257,6 +257,7 @@ export function createOrganizationRepository(options: {
     itemId: string,
     mediaLinkId: string,
     resolution: 'replacement_pending' | 'replacement_verified',
+    shownIn: { albumId?: string; artistId?: string } = {},
   ) => {
     const timestamp = now();
     const marker = db
@@ -276,6 +277,18 @@ export function createOrganizationRepository(options: {
       WHERE sequence=(SELECT MAX(sequence) FROM metadata_changes WHERE media_link_id=?)
       ON CONFLICT(item_id) DO UPDATE SET sequence=excluded.sequence,created_at=excluded.created_at`,
     ).run(timestamp, mediaLinkId);
+    // The change named the albums of the old place; an open page of the new one must refresh too.
+    for (const [kind, id] of [
+      ['albumIds', shownIn.albumId],
+      ['artistIds', shownIn.artistId],
+    ] as const)
+      if (id)
+        db.prepare(
+          `UPDATE metadata_changes SET related_ids_json=json_insert(related_ids_json,'$.${kind}[#]',?)
+          WHERE sequence=(SELECT MAX(sequence) FROM metadata_changes WHERE media_link_id=?)
+            AND json_array_length(related_ids_json,'$.${kind}')<100
+            AND NOT EXISTS(SELECT 1 FROM json_each(related_ids_json,'$.${kind}') WHERE value=?)`,
+        ).run(id, mediaLinkId, id);
   };
   const rowFor = (itemId: string) =>
     db.prepare('SELECT * FROM organization_items WHERE id=?').get(itemId) as Row | undefined;
@@ -1185,6 +1198,8 @@ export function createOrganizationRepository(options: {
       input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
         newTrackId: string;
         targetFileIdentity: string;
+        albumId?: string;
+        artistId?: string;
       },
     ) {
       return atomic(() => {
@@ -1399,7 +1414,7 @@ export function createOrganizationRepository(options: {
           `organization:${input.itemId}:rebound`,
           now(),
         );
-        publishIdentityResolution(input.itemId, mediaLinkId, 'replacement_pending');
+        publishIdentityResolution(input.itemId, mediaLinkId, 'replacement_pending', input);
         return { trackRef };
       });
     },

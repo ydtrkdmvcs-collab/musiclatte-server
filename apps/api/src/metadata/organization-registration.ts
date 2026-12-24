@@ -21,6 +21,8 @@ interface RegistrationRepositoryPort {
     input: Pick<OrganizationClaim, 'itemId' | 'workerId' | 'generation'> & {
       newTrackId: string;
       targetFileIdentity: string;
+      albumId?: string;
+      artistId?: string;
     },
   ): { trackRef: string | null };
   completeRegistration(
@@ -101,6 +103,8 @@ export function createOrganizationRegistration(options: {
           ...fence(claim),
           newTrackId,
           targetFileIdentity,
+          ...(current.song.albumId ? { albumId: current.song.albumId } : {}),
+          ...(current.song.artistId ? { artistId: current.song.artistId } : {}),
         });
         if (rebound.trackRef) options.reconcile(rebound.trackRef, inspected.snapshot, revision);
         options.repository.completeRegistration({ ...fence(claim), newTrackId });

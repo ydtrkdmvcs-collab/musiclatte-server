@@ -35,6 +35,8 @@ async function makeSUT(options: { owner?: boolean; directory?: boolean } = {}) {
       ],
     });
   const inventory: Array<{ libraryId: string; accountDirectory: string }> = [];
+  /** Answers for the next slices; without one a slice completes its scan. */
+  const slices: Array<'progress' | 'complete' | 'unavailable'> = [];
   const admission: string[] = [];
   const registration: string[] = [];
   const watchers: Array<{
@@ -87,7 +89,9 @@ async function makeSUT(options: { owner?: boolean; directory?: boolean } = {}) {
               failureCode: 'root_unavailable',
             };
           }
-          return { status: 'complete' as const, processed: 0 };
+          const status = slices.shift() ?? 'complete';
+          if (status === 'unavailable') throw new Error('synthetic');
+          return { status, processed: 0 };
         },
       },
       createAdmission: () => ({
@@ -125,6 +129,7 @@ async function makeSUT(options: { owner?: boolean; directory?: boolean } = {}) {
     c,
     runtime,
     inventory,
+    slices,
     admission,
     registration,
     watchers,
@@ -163,6 +168,43 @@ describe('external watch runtime scheduling', () => {
     expect(s.watchers[0]!.closed).toBe(true);
   });
 
+  /** The hint may name a directory that the open scan has already passed. */
+  it('should scan again after a hint that arrives while a scan is in progress', async () => {
+    const s = await makeSUT();
+    if (!s) return;
+    s.slices.push('progress', 'progress', 'complete');
+    await s.runtime.runOnce();
+    s.watchers[0]!.listener();
+    await s.runtime.runOnce();
+    s.advance(250);
+    await s.runtime.runOnce();
+    expect(s.inventory).toHaveLength(3);
+    s.advance(249);
+    expect(await s.runtime.runOnce()).toBe(false);
+    s.advance(1);
+    expect(await s.runtime.runOnce()).toBe(true);
+    expect(s.inventory).toHaveLength(4);
+    // That scan started after the hint, so nothing is left to look for.
+    s.advance(60_000);
+    expect(await s.runtime.runOnce()).toBe(false);
+    expect(s.inventory).toHaveLength(4);
+  });
+
+  it('should keep a hint of an open scan when one of its slices fails', async () => {
+    const s = await makeSUT();
+    if (!s) return;
+    s.slices.push('progress', 'unavailable', 'complete');
+    await s.runtime.runOnce();
+    s.watchers[0]!.listener();
+    await s.runtime.runOnce();
+    s.advance(60_000);
+    await s.runtime.runOnce();
+    expect(s.inventory).toHaveLength(3);
+    s.advance(250);
+    expect(await s.runtime.runOnce()).toBe(true);
+    expect(s.inventory).toHaveLength(4);
+  });
+
   it('should recover a late-created directory without relying on an fs event', async () => {
     const s = await makeSUT({ directory: false });
     if (!s) return;
@@ -177,6 +219,13 @@ describe('external watch runtime scheduling', () => {
     expect(await s.runtime.runOnce()).toBe(false);
     expect(s.watchers).toHaveLength(1);
     expect(s.inventory).toHaveLength(2);
+    // Nothing reported the files that came between the last scan and the new watcher.
+    s.advance(250);
+    expect(await s.runtime.runOnce()).toBe(true);
+    expect(s.inventory).toHaveLength(3);
+    s.advance(60_000);
+    expect(await s.runtime.runOnce()).toBe(false);
+    expect(s.inventory).toHaveLength(3);
   });
 
   it('should fall back to periodic reconciliation after watcher failure', async () => {
@@ -193,6 +242,26 @@ describe('external watch runtime scheduling', () => {
       failureCode: 'watch_unavailable',
     });
     expect(JSON.stringify(s.logs)).not.toContain(s.watchers[0]!.path);
+  });
+
+  it('should scan again once a failed watcher is replaced', async () => {
+    const s = await makeSUT();
+    if (!s) return;
+    await s.runtime.runOnce();
+    s.watchers[0]!.error!();
+    s.advance(250);
+    await s.runtime.runOnce();
+    expect(s.inventory).toHaveLength(2);
+    s.advance(59_750);
+    expect(await s.runtime.runOnce()).toBe(false);
+    expect(s.watchers).toHaveLength(2);
+    s.advance(250);
+    expect(await s.runtime.runOnce()).toBe(true);
+    expect(s.inventory).toHaveLength(3);
+    s.advance(60_000);
+    expect(await s.runtime.runOnce()).toBe(false);
+    expect(s.watchers).toHaveLength(2);
+    expect(s.inventory).toHaveLength(3);
   });
 
   it('should retry a projection mismatch without touching private targets', async () => {

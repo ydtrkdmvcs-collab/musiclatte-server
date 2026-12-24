@@ -126,6 +126,8 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
   };
   const watchers = new Map<string, WatchHandle>();
   const nextInventory = new Map<string, number>();
+  /** Scans that began and did not end yet, and whether a file event arrived since. */
+  const openScans = new Map<string, { hinted: boolean }>();
   let mapping: RuntimeMapping | null = null;
   let admission: AdmissionBoundary | null = null;
   let nextConfigAt = 0;
@@ -223,6 +225,13 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
     }
     return mapping;
   };
+  /** A file event may name a directory that the open scan has passed; only a new scan sees it. */
+  const hint = (key: string) => {
+    const scan = openScans.get(key);
+    if (scan) scan.hinted = true;
+    const due = now() + externalWatchIntervals.coalesceMs;
+    nextInventory.set(key, Math.min(nextInventory.get(key) ?? due, due));
+  };
   const refreshWatchers = (active: RuntimeMapping, at: number) => {
     if (at < nextWatcherRefreshAt) return;
     nextWatcherRefreshAt = at + externalWatchIntervals.watcherRefreshMs;
@@ -237,9 +246,7 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
         const stat = lstatSync(path);
         if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
         const watcher = watch(path, () => {
-          if (closed) return;
-          const due = now() + externalWatchIntervals.coalesceMs;
-          nextInventory.set(key, Math.min(nextInventory.get(key) ?? due, due));
+          if (!closed) hint(key);
         });
         watcher.on('error', () => {
           try {
@@ -248,8 +255,7 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
             // Periodic reconciliation remains available.
           }
           watchers.delete(key);
-          const due = now() + externalWatchIntervals.coalesceMs;
-          nextInventory.set(key, Math.min(nextInventory.get(key) ?? due, due));
+          hint(key);
           nextWatcherRefreshAt = Math.min(
             nextWatcherRefreshAt,
             now() + externalWatchIntervals.watcherRefreshMs,
@@ -257,6 +263,8 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
           emit({ event: 'external_watch_listener', failureCode: 'watch_unavailable' });
         });
         watchers.set(key, watcher);
+        // Nothing reported the files that arrived before this watcher.
+        hint(key);
       } catch {
         // Missing/unsupported roots are retried on the fixed reconciliation boundary.
       }
@@ -275,8 +283,11 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
       );
       if (target) {
         const key = ownerKey(target.libraryId, target.accountDirectory);
+        const scan = openScans.get(key) ?? { hinted: false };
+        openScans.set(key, scan);
         try {
           const result = inventory.reconcile(target);
+          if (result.status !== 'progress') openScans.delete(key);
           const blockedRetry =
             result.status === 'blocked'
               ? repository.getRoot(target.libraryId, target.accountDirectory)?.nextReconcileAt
@@ -287,7 +298,10 @@ export function createExternalWatchRuntime(options: ExternalWatchRuntimeOptions)
               ? at
               : result.status === 'blocked'
                 ? (blockedRetry ?? at + externalWatchIntervals.watcherRefreshMs)
-                : at + externalWatchIntervals.safetyReconcileMs,
+                : at +
+                  (scan.hinted
+                    ? externalWatchIntervals.coalesceMs
+                    : externalWatchIntervals.safetyReconcileMs),
           );
           emit({ event: 'external_watch_inventory', count: result.processed });
         } catch {

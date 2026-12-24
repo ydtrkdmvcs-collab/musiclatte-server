@@ -690,6 +690,77 @@ describe('metadata player integration', () => {
     await tick();
     expect(screen.getByTestId('selection-count').textContent).toBe('0');
   });
+  /** The feed names the album a song arrived in; only that album has to be read again. */
+  it.each([
+    ['album', ['Already here', 'Arrived']],
+    ['another', ['Already here']],
+  ])('should show a moved song in an open album page when the feed names %s', async (id, shown) => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    let moved = false;
+    const fetcher: typeof fetch = async (input) => {
+      if (String(input).includes('/metadata-changes'))
+        return Response.json({
+          ...page,
+          changes: moved
+            ? [
+                {
+                  ...page.changes[0],
+                  newTrackId: 'moved',
+                  identityResolution: 'replacement_verified',
+                  relatedIds: { ...page.changes[0]!.relatedIds, albumIds: ['old-album', id] },
+                },
+              ]
+            : [],
+        });
+      return Response.json({
+        schemaVersion: 1,
+        album: {
+          id: 'album',
+          name: 'Fixture album',
+          songCount: moved ? 2 : 1,
+          song: [
+            { ...song, id: 'resident', title: 'Already here' },
+            ...(moved ? [{ ...song, id: 'moved', title: 'Arrived' }] : []),
+          ],
+        },
+      });
+    };
+    render(
+      <MetadataSyncProvider
+        scope="album-scope"
+        enabled
+        fetcher={fetcher}
+        apiOrigin=""
+        csrfToken="synthetic-csrf"
+      >
+        <PlayerProvider fetcher={fetcher} apiOrigin="" audioFactory={() => new AudioFixture()}>
+          <SelectionProvider>
+            <MusicPage
+              location="/music/albums/album"
+              base="/"
+              locale="en"
+              fetcher={fetcher}
+              apiOrigin=""
+              canStream={false}
+              canRandom={false}
+              canWritePlaylists={false}
+              canFavorites={false}
+              sections={[]}
+              csrfToken="synthetic"
+            />
+          </SelectionProvider>
+        </PlayerProvider>
+      </MetadataSyncProvider>,
+    );
+    await tick();
+    expect(screen.getByText('Already here')).toBeTruthy();
+    moved = true;
+    await tick(3000);
+    await tick();
+    expect(
+      ['Already here', 'Arrived'].filter((title) => screen.queryAllByText(title).length),
+    ).toEqual(shown);
+  });
   /** A verified event refreshes actual gonic DTOs while the active HTML audio resource is untouched. */
   it('should update title and cover without calling audio load play or resetting playback', async () => {
     let published = false;

@@ -213,8 +213,9 @@ operation; generic stage transitions cannot mark an item succeeded. That operati
 `succeeded` and one `replacement_verified` marker atomically.
 
 Each first pending or verified marker reissues the latest existing `metadata_changes` row for the
-same MediaLink with a fresh monotonic sequence. Revision, related IDs, cover generation, changed
-fields, and the original reflection result are preserved. No metadata history means no synthetic
+same MediaLink with a fresh monotonic sequence. Revision, cover generation, changed fields, and the
+original reflection result are preserved. The pending marker adds the album and artist that show the
+song at its new place to the related IDs, so an open page of either album reads its songs again. No metadata history means no synthetic
 change row; a later normal snapshot derives identity status from the organization ledger.
 
 Identity proof follows only organization edges for the same stable MediaLink. A unique chain of
